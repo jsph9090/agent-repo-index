@@ -1,6 +1,6 @@
 # Changelog
 
-## v0.3.0 (Unreleased)
+## v0.3.0 - 2026-12-18
 
 - `find --budget-kb N` (MCP `budget_kb`): whole syntactic blocks packed into a byte budget, signature outline when a
   block does not fit, and the cut ranges listed.
