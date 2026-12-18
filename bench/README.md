@@ -68,6 +68,18 @@ python bench/run.py tasks.yaml \
 | `Files` | Distinct files read from `.repo-index/stats.jsonl` (`observe` hook) or `files_read` in agent JSON, else `n/a` |
 | `On Finds/Blocks` | `find` and `read-guard` block counts recorded in `.repo-index/stats.jsonl` |
 
+## Context packing in the ON arm
+
+The ON arm's MCP server offers `find` with `budget_kb` and `goal`, and the `outline` tool; blocks already returned on
+a connection are not sent again. The runner does not make the agent use them, so by default the result measures what
+the agent does on its own.
+
+To measure packing, tell the ON arm only, for example through a wrapper script that receives `{mode}` and, when it is
+`on`, appends this to the agent's instructions: "Search with `repo-index` `find`, pass `budget_kb: 8` and the task as
+`goal`." (CLI: `repo-index find --goal "..." --budget-kb 8`.) Keep the task `goal` in the YAML the same for both arms,
+and report these runs separately from default runs. `On Files` counts file reads, not code delivered by a packed
+`find`, so compare tokens and task success as well.
+
 ## Caveats
 
 - LLM runs are stochastic: compare across multiple tasks or repeated trials rather than a single run.
