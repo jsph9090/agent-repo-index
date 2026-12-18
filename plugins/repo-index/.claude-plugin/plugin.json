@@ -1,6 +1,6 @@
 {
   "name": "repo-index",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "Find first, then read only the matched lines: local repository index, read guard and MCP server.",
   "author": {"name": "jsph9090"},
   "repository": "https://github.com/jsph9090/agent-repo-index",

@@ -31,7 +31,11 @@ def _is_windows() -> bool:
 def _resolve_home(home: Path | None = None) -> Path:
     if home is not None:
         return Path(home).resolve()
-    if not _is_windows():
+    if _is_windows():
+        profile = os.environ.get("USERPROFILE")
+        if profile:
+            return Path(profile).resolve()
+    else:
         env_home = os.environ.get("HOME")
         if env_home:
             return Path(env_home).resolve()

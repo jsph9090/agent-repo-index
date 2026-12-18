@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.4.1 - 2026-12-18
+
+- Windows home resolution reads `USERPROFILE` directly, so `install --scope user` behaves the same on every
+  platform and the test suite passes on Linux and macOS.
+
 ## v0.4.0 - 2026-12-18
 
 - Opt-in decision layer with two backends: `local` (default, offline, deterministic) and `jev` (needs
