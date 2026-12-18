@@ -34,7 +34,7 @@ def git_head(root: Path) -> str:
 
 
 def config_hash(cfg: dict[str, Any]) -> str:
-    indexed = {k: v for k, v in cfg.items() if k not in ("rank", "priors")}  # query-time only
+    indexed = {k: v for k, v in cfg.items() if k not in ("rank", "priors", "stats")}  # not index-time
     raw = json.dumps(indexed, sort_keys=True, default=str) + f"|{fts_index.SCHEMA_VERSION}|{__version__}|{secrets.RULES_VERSION}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
@@ -301,23 +301,26 @@ def find(root: Path, query: str, *, category: str | None = None, limit: int = 8,
 def _flag_stale(root: Path, cfg: dict[str, Any], hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Mark hits whose file mtime/size differs from the indexed state (refresh skipped, busy or raced)."""
     sigs = load_state(root).get("sigs") or {}
-    external = {}
-    for src in cfg.get("external_sources") or []:
-        if isinstance(src, dict) and src.get("path"):
-            base = Path(str(src["path"])).expanduser()
-            external[str(src.get("name") or base.name)] = base
     for h in hits:
         rel = h["path"]
-        parts = rel.split("/", 2)
-        path = root / rel
-        if len(parts) == 3 and parts[0] == sources.EXTERNAL_PREFIX and parts[1] in external:
-            path = external[parts[1]] / parts[2]
         try:
-            st = path.stat()
+            st = hit_path(root, cfg, rel).stat()
             h["stale"] = [st.st_mtime_ns, st.st_size] != sigs.get(rel)
         except OSError:
             h["stale"] = True
     return hits
+
+
+def hit_path(root: Path, cfg: dict[str, Any], rel: str) -> Path:
+    """File behind a hit path (repo-relative, or inside a named external source)."""
+    parts = rel.split("/", 2)
+    if len(parts) == 3 and parts[0] == sources.EXTERNAL_PREFIX:
+        for src in cfg.get("external_sources") or []:
+            if isinstance(src, dict) and src.get("path"):
+                base = Path(str(src["path"])).expanduser()
+                if str(src.get("name") or base.name) == parts[1]:
+                    return base / parts[2]
+    return root / rel
 
 
 def status(root: Path) -> dict[str, Any]:

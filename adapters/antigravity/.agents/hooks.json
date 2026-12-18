@@ -5,6 +5,12 @@
         "matcher": "view_file|read_file|run_command",
         "hooks": [{"type": "command", "command": "repo-index read-guard --format antigravity", "timeout": 10}]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "view_file|read_file|edit_file|write_file|write_to_file|replace_file_content|multi_replace_file_content|grep_search|find_by_name|run_command|call_mcp_tool|mcp_repo-index_find",
+        "hooks": [{"type": "command", "command": "repo-index observe", "timeout": 5}]
+      }
     ]
   }
 }

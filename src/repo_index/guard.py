@@ -15,8 +15,9 @@ import re
 from pathlib import Path
 from typing import Any
 
+from repo_index import observe, stats
 from repo_index.config import load_config
-from repo_index.util import find_root
+from repo_index.util import DATA_DIR, find_root
 
 READ_GUARD_ENV = "REPO_INDEX_READ_GUARD"
 _READ_TOOLS = {"read", "read_file", "readfile", "view_file"}
@@ -364,8 +365,9 @@ def _is_range(key: str, value: Any) -> bool:
 
 
 def guard_decide(hook_input: dict[str, Any], *, config: dict[str, Any] | None = None,
-                 environ: dict[str, str] | None = None) -> str | None:
-    """Deny reason, or None (allow). Never raises."""
+                 environ: dict[str, str] | None = None,
+                 blocked: list[tuple[Path, int, str]] | None = None) -> str | None:
+    """Deny reason, or None (allow). Never raises. A denial appends (file, size, read|shell) to `blocked`."""
     try:
         env = os.environ if environ is None else environ
         if str(env.get(READ_GUARD_ENV, "1")).strip().lower() in {"0", "false", "no", "off"}:
@@ -397,7 +399,11 @@ def guard_decide(hook_input: dict[str, Any], *, config: dict[str, Any] | None = 
                 return None
             path = _resolve(fp, cwd)
             size = oversized_text_file(path, limit)
-            return deny_message(path, size, limit_kb, cwd, "Whole-file read") if size else None
+            if not size:
+                return None
+            if blocked is not None:
+                blocked.append((path, size, "read"))
+            return deny_message(path, size, limit_kb, cwd, "Whole-file read")
         command = str(ti.get("command") or ti.get("CommandLine") or "")
         if not re.search(r"(?i)\b(cat|type|get-content|gc|more|less|bat|tac|nl|head|tail)\b", command):
             return None
@@ -408,10 +414,27 @@ def guard_decide(hook_input: dict[str, Any], *, config: dict[str, Any] | None = 
                 path = _resolve(t, cwd)
                 size = oversized_text_file(path, limit)
                 if size:
+                    if blocked is not None:
+                        blocked.append((path, size, "shell"))
                     return deny_message(path, size, limit_kb, cwd, f"`{seg.strip()[:60]}`")
         return None
     except Exception:  # noqa: BLE001 - fail-open
         return None
+
+
+def _record_block(data: dict[str, Any], blocked: list[tuple[Path, int, str]]) -> None:
+    """Statistics of a denial; only in repos that already use the index, never raises."""
+    try:
+        agent, _, _, cwd, sid = observe.payload_call(data)
+        root = find_root(cwd).resolve()
+        if not (root / DATA_DIR).is_dir():
+            return
+        for path, size, tool in blocked:
+            rel = path.resolve().relative_to(root).as_posix()  # outside the repo: not recorded
+            stats.record(root, {"ev": "block", "agent": agent, "sid": stats.session_key(sid), "tool": tool,
+                                "path": rel, "bytes": size})
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def guard_handle(raw_stdin: str, fmt: str = "claude", **kwargs: Any) -> tuple[int, str, str]:
@@ -423,9 +446,11 @@ def guard_handle(raw_stdin: str, fmt: str = "claude", **kwargs: Any) -> tuple[in
         return allow
     if not isinstance(data, dict):
         return allow
-    reason = guard_decide(data, **kwargs)
+    blocked: list[tuple[Path, int, str]] = []
+    reason = guard_decide(data, blocked=blocked, **kwargs)
     if not reason:
         return allow
+    _record_block(data, blocked)
     if fmt == "exit-code":
         return 2, "", reason
     if fmt in ("generic", "antigravity"):

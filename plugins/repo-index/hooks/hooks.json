@@ -6,6 +6,12 @@
         "hooks": [{"type": "command", "command": "repo-index", "args": ["read-guard", "--format", "claude"], "timeout": 10}]
       }
     ],
+    "PostToolUse": [
+      {
+        "matcher": "Read|Edit|Write|MultiEdit|NotebookEdit|Grep|Glob|Bash|PowerShell|mcp__.*repo.index.*__find",
+        "hooks": [{"type": "command", "command": "repo-index", "args": ["observe"], "timeout": 5}]
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [{"type": "command", "command": "repo-index", "args": ["refresh", "--quiet", "--if-built"], "timeout": 60}]

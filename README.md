@@ -33,7 +33,7 @@ repo-index install-git-hooks     # optional: refresh after merge, checkout, reba
 The index lives in `.repo-index/`, which ignores itself in git. `find` refreshes changed files before searching.
 
 Other commands: `refresh [--quiet] [--if-built]`, `eval [cases.yaml]` (recall, precision and MRR), `mcp`,
-`read-guard --format claude|generic|antigravity|exit-code`. All accept `--root`; `REPO_INDEX_ROOT` does the same.
+`read-guard --format claude|generic|antigravity|exit-code`, `observe`, `stats` (see [Stats](#stats)). All accept `--root`; `REPO_INDEX_ROOT` does the same.
 
 ## Ranking
 
@@ -67,7 +67,57 @@ Recall@10, v0.1 to v0.2 (60 replayed commits per public repository; 18 fixed goa
 | expressjs/express `43fca52d` | 0.843 | 0.843 |
 | this repository `e52cfe9` | 0.889 | 0.889 |
 
-Commit subjects are short and the samples small: read this as a direction, and measure your own repository.
+Commit subjects are short and the samples small, and the default weights were tuned on the listed repositories, so
+these numbers are not a clean held-out benchmark: read them as a direction, and measure your own repository.
+
+## Stats
+
+Does searching first beat not using the tool? `repo-index stats [--since 7d|30d|all] [--by day|agent|tool] [--json]`
+(also the read-only `stats` MCP tool) answers from a local log. Example output (illustrative numbers):
+
+```text
+repo-index stats (since 7d)
+find calls:                42
+read-guard blocks:         5 (212.4 KB not read whole)
+returned vs full files:    96.3 KB vs 1480.7 KB
+est. tokens avoided:       408627
+hit-used rate:             38.5% (97/252 returned files)
+miss rate:                 18.2% (22/121 opened files)
+reads after a block:       9 ranged, 1 whole-file
+follow-up searches / task: 1.6
+top missed files:
+  4x src/settings.py
+Caveat: estimated savings assume the agent would otherwise have read the whole files, so they overstate the real savings.
+```
+
+**Level 1, estimated savings** (every agent): each `find` (CLI and MCP) records the snippet bytes returned and the
+total size of the files holding the hits; each read-guard block records the size of the blocked file. Estimated
+tokens avoided = (full - returned + blocked) bytes / `stats.bytes_per_token`.
+
+**Level 2, were the results used** (agents with post-tool hooks): `repo-index observe` reads the hook payload on stdin
+and records which files were then read, edited or searched. Activity counts for a `find` made in the previous
+`stats.window_minutes`.
+
+- hit-used rate: returned files that were later opened or edited (only for searches whose session a hook observed)
+- miss rate: files opened or edited after a search that no search in the window had returned
+- reads after a block: ranged against whole-file (a repeated blocked attempt counts as whole-file)
+- follow-up searches per task: further `find`, grep and glob calls in one task (searches less than a window apart)
+
+The linking is a heuristic: hooks do not say which `find` a read came from, and parallel sessions in one repository
+can be attributed to each other when a `find` was not seen by a hook.
+
+**Setup:** the Claude Code plugin and the Gemini CLI extension wire the observer in; for Antigravity it is the
+`PostToolUse` entry in [`hooks.json`](adapters/antigravity/.agents/hooks.json). Any other harness can pipe
+`{"tool_name", "tool_input", "cwd", "session_id"}` to `repo-index observe` after a tool call. Agents without hooks
+(Codex, Cursor and others through MCP or the CLI) get level 1 only, without block counts. The observer always exits 0
+and prints `{}`; it adds little beyond Python's own start-up time, which every hook call pays. It records only in
+repositories that already have a `.repo-index/` folder.
+
+**Privacy:** the log is `.repo-index/stats.jsonl` inside your repository (git-ignored, capped at `stats.max_kb` with one
+rotated backup). It holds repository-relative paths, byte sizes, counts, timestamps, tool and agent names and a short
+hash of the session id. It never holds file content or query text (only the query's length and word count), and
+nothing is sent over the network. `stats.enabled: false` in `.repo-index.yaml` or `REPO_INDEX_STATS=0` turns recording
+off; delete the file to erase the history.
 
 ## Agent setup
 
@@ -147,6 +197,8 @@ Every key is optional. `repo-index init` writes the full default file with comme
 | `priors.paired_test` | `0.3` | Surface the test or source partner of a top hit |
 | `priors.max_commits` / `max_commit_files` | `500` / `30` | History read (`0` = none); bigger commits are ignored |
 | `read_guard.enabled` / `max_whole_read_kb` | `true` / `16` | Block whole-file reads above this size |
+| `stats.enabled` / `max_kb` | `true` / `2048` | Local usage log and its size cap |
+| `stats.window_minutes` / `bytes_per_token` | `30` / `4` | Linking window; ratio for estimated tokens |
 
 `REPO_INDEX_READ_GUARD=0` turns the guard off for a session.
 

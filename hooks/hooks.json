@@ -6,6 +6,12 @@
         "hooks": [{"type": "command", "name": "repo-index-read-guard", "command": "repo-index read-guard --format generic", "timeout": 10000}]
       }
     ],
+    "AfterTool": [
+      {
+        "matcher": "read_file|read_many_files|replace|write_file|grep_search|search_file_content|glob|run_shell_command|find",
+        "hooks": [{"type": "command", "name": "repo-index-observe", "command": "repo-index observe", "timeout": 5000}]
+      }
+    ],
     "SessionStart": [
       {
         "hooks": [{"type": "command", "name": "repo-index-refresh", "command": "repo-index refresh --quiet --if-built", "timeout": 60000}]

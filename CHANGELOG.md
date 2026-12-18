@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.2.1 - 2026-12-18
+
+- Local usage statistics in `.repo-index/stats.jsonl` (no content, no query text, nothing sent; `stats.enabled`
+  or `REPO_INDEX_STATS=0` turns it off).
+- `repo-index stats` and a read-only `stats` MCP tool: estimated tokens avoided, hit-used and miss rate, reads
+  after a read-guard block, follow-up searches.
+- `repo-index observe` post-tool hook, wired into the Claude Code plugin, the Gemini CLI extension and the
+  Antigravity hooks example.
+
 ## v0.2.0 - 2026-12-18
 
 - Code-aware rerank: identifier spellings (`parse config` ~ `parseConfig` ~ `parse_config`), definition over

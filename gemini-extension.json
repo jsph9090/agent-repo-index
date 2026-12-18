@@ -1,6 +1,6 @@
 {
   "name": "agent-repo-index",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Find first, then read only the matched lines: local repository index, read guard and MCP server.",
   "contextFileName": "GEMINI.md",
   "mcpServers": {

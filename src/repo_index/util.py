@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import time
 import unicodedata
-import uuid
 from pathlib import Path
 
 DATA_DIR = ".repo-index"
@@ -34,6 +32,8 @@ def fold(text: str) -> str:
 
 def git(root: Path, *args: str) -> str | None:
     """stdout of `git <args>` in `root`, or None. Inherited GIT_DIR (set inside hooks) is ignored."""
+    import subprocess  # this and uuid on demand: `observe` has to start fast
+
     env = {k: v for k, v in os.environ.items() if k not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE")}
     try:
         proc = subprocess.run(
@@ -64,6 +64,8 @@ def data_dir(root: Path) -> Path:
 
 
 def temp_path(target: Path) -> Path:
+    import uuid
+
     return target.with_name(f"{target.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
 
 

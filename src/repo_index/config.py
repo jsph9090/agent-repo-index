@@ -5,8 +5,6 @@ import copy
 from pathlib import Path
 from typing import Any
 
-import yaml
-
 CONFIG_NAME = ".repo-index.yaml"
 
 TEMPLATE = """\
@@ -93,6 +91,14 @@ priors:
 read_guard:
   enabled: true
   max_whole_read_kb: 16
+
+# Local usage statistics in .repo-index/stats.jsonl (see `repo-index stats`). Paths, sizes and counts only,
+# never file content or query text, never sent anywhere. REPO_INDEX_STATS=0 also turns recording off.
+stats:
+  enabled: true
+  max_kb: 2048              # log plus one rotated backup
+  window_minutes: 30        # activity counts for a `find` made at most this long before
+  bytes_per_token: 4        # for the estimated tokens avoided
 """
 
 
@@ -102,6 +108,8 @@ def config_path(root: Path) -> Path:
 
 def load_config(root: Path) -> dict[str, Any]:
     """Built-in defaults overridden by the repo's config (mappings merge one level, lists replace)."""
+    import yaml  # on demand: `observe` has to start fast
+
     cfg: dict[str, Any] = yaml.safe_load(TEMPLATE)
     path = config_path(root)
     if not path.is_file():

@@ -1,25 +1,28 @@
 """`repo-index` command line (argparse)."""
 from __future__ import annotations
 
-import argparse
 import json
 import os
-import re
-import sqlite3
 import sys
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import yaml
+from repo_index import __version__
 
-from repo_index import __version__, engine, evaluate, guard, hooks, mcp_server
-from repo_index.config import CONFIG_NAME, write_config
-from repo_index.util import data_dir, find_root
+if TYPE_CHECKING:
+    import argparse
+
+# Other modules are imported where they are used: the `observe` hook has to start fast.
 
 ROOT_ENV = "REPO_INDEX_ROOT"
 
 
 def _parser() -> argparse.ArgumentParser:
+    import argparse
+
+    from repo_index import evaluate
+    from repo_index.config import CONFIG_NAME
+
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--root", default=argparse.SUPPRESS,
                         help=f"repository root (default: ${ROOT_ENV}, else the enclosing git repo / config folder)")
@@ -50,6 +53,11 @@ def _parser() -> argparse.ArgumentParser:
     add("install-git-hooks", "refresh after merge / checkout / rebase")
     p = add("read-guard", "pre-tool hook: block whole-file reads of large text files (JSON on stdin)")
     p.add_argument("--format", choices=("claude", "generic", "antigravity", "exit-code"), default="claude")
+    add("observe", "post-tool hook: record which files the agent used (JSON on stdin)")
+    p = add("stats", "estimated savings and use of search results, from the local log")
+    p.add_argument("--since", default="all", help="<days>d or all (e.g. 7d, 30d)")
+    p.add_argument("--by", choices=("day", "agent", "tool"))
+    p.add_argument("--json", action="store_true")
     add("mcp", "MCP stdio server")
     return ap
 
@@ -59,6 +67,15 @@ def _dump(data: Any) -> None:
 
 
 def _run(args: argparse.Namespace) -> int:
+    if args.cmd == "observe":
+        from repo_index import observe
+
+        return observe.run(getattr(args, "root", None))
+
+    from repo_index import engine, evaluate, guard, hooks, mcp_server, stats
+    from repo_index.config import CONFIG_NAME, write_config
+    from repo_index.util import data_dir, find_root
+
     if args.cmd == "read-guard":
         code, out, err = guard.guard_handle(sys.stdin.buffer.read().decode("utf-8", "replace"), args.format)
         sys.stdout.write(out)
@@ -84,11 +101,18 @@ def _run(args: argparse.Namespace) -> int:
     elif args.cmd == "find":
         name, hits = engine.find(root, " ".join(args.query), category=args.category, limit=args.limit,
                                  auto_refresh=not args.no_refresh)
+        stats.record_find(root, " ".join(args.query), hits, tool="cli")
         if args.json:
             _dump({"engine": name, "hits": hits})
         else:
             print(engine.format_hits(hits))
         return 0 if hits else 1
+    elif args.cmd == "stats":
+        res = stats.report(root, since=args.since, by=args.by)
+        if args.json:
+            _dump(res)
+        else:
+            print(stats.format_report(res))
     elif args.cmd == "status":
         res = engine.status(root)
         if args.json:
@@ -123,6 +147,16 @@ def main(argv: list[str] | None = None) -> int:
         reconfigure: Any = getattr(stream, "reconfigure", None)
         if reconfigure:
             reconfigure(encoding="utf-8", errors="replace")
+    words = sys.argv[1:] if argv is None else argv
+    if words == ["observe"]:  # hook fast path: no argument parser, no search engine
+        from repo_index import observe
+
+        return observe.run()
+    import re
+    import sqlite3
+
+    import yaml
+
     args = _parser().parse_args(argv)
     try:
         return _run(args)
