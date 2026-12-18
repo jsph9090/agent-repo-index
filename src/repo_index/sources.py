@@ -43,8 +43,30 @@ class Entry:
         return [self.mtime_ns, self.size]
 
 
+def resolve_inside(base: Path, path: str | Path) -> tuple[Path, str]:
+    """(resolved `path`, its posix path below `base`, which must already be resolved).
+
+    Raises PermissionError when `path` leads outside `base`, e.g. through a symlink or a Windows junction.
+    """
+    try:
+        real = Path(path).resolve()
+        return real, real.relative_to(base).as_posix()
+    except (ValueError, RuntimeError):
+        raise PermissionError(f"path leaves its source: {path}") from None
+
+
 def _walk(base: Path) -> Iterator[tuple[str, str, os.stat_result]]:
-    """(absolute path, path below base, stat) for every regular file; symlinks are not followed."""
+    """(absolute path, path below base, stat) for every regular file.
+
+    Symlinks are not followed. Other reparse points (Windows junctions) are followed only while they stay in `base`.
+    """
+    real_base = base.resolve()
+
+    def check(e: os.DirEntry) -> None:
+        attrs = getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0)
+        if attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT:
+            resolve_inside(real_base, e.path)
+
     stack = [(str(base), "")]
     while stack:
         top, prefix = stack.pop()
@@ -54,8 +76,10 @@ def _walk(base: Path) -> Iterator[tuple[str, str, os.stat_result]]:
                     try:
                         if e.is_dir(follow_symlinks=False):
                             if e.name not in _PRUNE_DIRS:
+                                check(e)
                                 stack.append((e.path, f"{prefix}{e.name}/"))
                         elif e.is_file(follow_symlinks=False):
+                            check(e)
                             yield e.path, prefix + e.name, e.stat()
                     except OSError:
                         continue
@@ -69,10 +93,21 @@ def _git_files(root: Path) -> list[tuple[str, str, os.stat_result]] | None:
     if out is None:
         return None
     files = []
+    real_root = root.resolve()
+    inside: dict[str, bool] = {}  # per directory: git lists files below junctions and linked directories
     for rel in dict.fromkeys(out.split("\0")):
         if not rel or pruned(rel):
             continue
         full = os.path.join(str(root), rel)
+        parent = os.path.dirname(full)
+        if parent not in inside:
+            try:
+                resolve_inside(real_root, parent)
+                inside[parent] = True
+            except OSError:
+                inside[parent] = False
+        if not inside[parent]:
+            continue
         try:
             st = os.lstat(full)
         except OSError:

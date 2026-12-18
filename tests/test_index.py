@@ -49,6 +49,82 @@ class Base(unittest.TestCase):
         self.root = Path(self.tmp.name).resolve()
 
 
+def link_dir(link: Path, target: Path) -> None:
+    """A junction on Windows (no privilege needed), a symlink elsewhere; skips when neither can be made."""
+    link.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if os.name == "nt":
+            import _winapi
+
+            _winapi.CreateJunction(str(target), str(link))
+        else:
+            link.symlink_to(target, target_is_directory=True)
+    except (ImportError, AttributeError, OSError) as exc:
+        raise unittest.SkipTest(f"cannot create a directory link: {exc}")
+
+
+class LinkContainmentTests(Base):
+    def setUp(self):
+        super().setUp()
+        top = self.root
+        self.root, self.ext, self.outside = top / "repo", top / "ext", top / "outside"
+        write(self.outside, "leak.md", "# Outsidemarker\nzebraoutside notes.\n")
+        write(self.root, "real/inner.md", "# Inner\ngiraffeinside notes.\n")
+        write(self.ext, "own/kept.md", "# Kept\notterexternal notes.\n")
+        write(self.root, ".repo-index.yaml", json.dumps({
+            "sources": [{"path": ".", "category": "docs"}],
+            "external_sources": [{"path": str(self.ext), "name": "ext", "category": "ext"}],
+        }))
+
+    def assert_contained(self):
+        engine.refresh(self.root, full=True)
+        entries, _ = sources.scan(self.root, load_config(self.root))
+        rels = {e.rel for e in entries}
+        self.assertTrue({"real/inner.md", "external/ext/own/kept.md"} <= rels, rels)
+        self.assertFalse([r for r in rels if "leak" in r])
+        for path in (self.root / ".repo-index").iterdir():
+            if path.is_file():
+                self.assertNotIn(b"zebraoutside", path.read_bytes(), path.name)
+        self.assertEqual(engine.find(self.root, "zebraoutside")[1], [])
+        return rels
+
+    def test_directory_links_leaving_the_root_are_skipped(self):
+        link_dir(self.root / "out", self.outside)
+        link_dir(self.ext / "out", self.outside)
+        link_dir(self.ext / "torepo", self.root / "real")  # the repo is outside the external source
+        rels = self.assert_contained()
+        self.assertFalse([r for r in rels if r.startswith("external/ext/torepo/")])
+
+    def test_git_listing_skips_links_leaving_the_root(self):
+        write(self.root, "swapped/leak.md", "# Placeholder\n")
+        try:
+            subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+            subprocess.run(["git", "add", "-A"], cwd=self.root, check=True, capture_output=True)
+        except (OSError, subprocess.CalledProcessError) as exc:
+            self.skipTest(f"git unavailable: {exc}")
+        (self.root / "swapped" / "leak.md").unlink()
+        (self.root / "swapped").rmdir()
+        link_dir(self.root / "swapped", self.outside)  # tracked directory replaced by a link
+        link_dir(self.root / "untracked", self.outside)
+        self.assert_contained()
+
+    def test_links_staying_inside_the_root_keep_working(self):
+        link_dir(self.root / "alias", self.root / "real")
+        link_dir(self.ext / "alias", self.ext / "own")
+        rels = self.assert_contained()
+        self.assertTrue(engine.find(self.root, "giraffeinside")[1])
+        if os.name == "nt":  # junctions are walked; POSIX symlinks never were, their targets are indexed
+            self.assertTrue({"alias/inner.md", "external/ext/alias/kept.md"} <= rels, rels)
+
+    def test_file_symlinks_leaving_the_root_are_skipped(self):
+        try:
+            (self.root / "leak.md").symlink_to(self.outside / "leak.md")
+            (self.ext / "leak.md").symlink_to(self.outside / "leak.md")
+        except OSError as exc:
+            self.skipTest(f"cannot create a file symlink: {exc}")
+        self.assert_contained()
+
+
 @unittest.skipUnless(fts_index.fts5_available(), "SQLite FTS5 unavailable")
 class SearchTests(Base):
     def setUp(self):

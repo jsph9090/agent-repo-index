@@ -367,10 +367,9 @@ def locate(root: Path, cfg: dict[str, Any], rel: str) -> tuple[Path, str, str | 
         raise PermissionError(f"path leaves its source: {rel}")
     try:
         base = base.resolve()
-        path = (base / below).resolve()
-        inside = path.relative_to(base).as_posix()
-    except (ValueError, RuntimeError):
+    except RuntimeError:
         raise PermissionError(f"path leaves its source: {rel}") from None
+    path, inside = sources.resolve_inside(base, base / below)
     if name is None:
         return path, inside, None
     return path, f"{sources.EXTERNAL_PREFIX}/{name}/{inside}", inside
