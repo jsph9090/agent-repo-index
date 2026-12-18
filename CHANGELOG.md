@@ -1,5 +1,21 @@
 # Changelog
 
+## v0.2.0 - 2026-12-18
+
+- Code-aware rerank: identifier spellings (`parse config` ~ `parseConfig` ~ `parse_config`), definition over
+  reference.
+- Git-history priors: co-change with the top hits, decayed hot-file boost, source and test pairing. History is cached
+  in `.repo-index/history.json` and extended with new commits only.
+- `find` marks hits whose file changed since indexing as `STALE`.
+- `eval` reports recall@k, precision@k and MRR; cases may use `goal:`; new `--k`. `eval/replay.py` measures each
+  rule on past commits.
+- New config sections `rank:` and `priors:` (query time; changing them needs no rebuild).
+- Antigravity read-guard hook also matches `view_file`.
+- Implemented but off by default because recall dropped or did not improve: multi-hit boost, test down-rank,
+  legacy/vendor down-rank.
+- Recall@10 against v0.1: click 0.533 to 0.604, cobra 0.856 to 0.881, httpx 0.548 to 0.618, express and this
+  repository unchanged.
+
 ## v0.1.0 - 2026-12-18
 
 First release.

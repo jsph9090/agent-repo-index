@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterator
 
-from repo_index import __version__, fts_index, json_index, secrets, sources
+from repo_index import __version__, fts_index, history, json_index, secrets, sources
 from repo_index.config import load_config
 from repo_index.util import DATA_DIR, data_dir, git, replace, temp_path
 
@@ -34,7 +34,8 @@ def git_head(root: Path) -> str:
 
 
 def config_hash(cfg: dict[str, Any]) -> str:
-    raw = json.dumps(cfg, sort_keys=True, default=str) + f"|{fts_index.SCHEMA_VERSION}|{__version__}|{secrets.RULES_VERSION}"
+    indexed = {k: v for k, v in cfg.items() if k not in ("rank", "priors")}  # query-time only
+    raw = json.dumps(indexed, sort_keys=True, default=str) + f"|{fts_index.SCHEMA_VERSION}|{__version__}|{secrets.RULES_VERSION}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
 
@@ -263,8 +264,12 @@ def refresh(root: Path, *, full: bool = False, wait: float = 30.0) -> dict[str, 
 
 
 def find(root: Path, query: str, *, category: str | None = None, limit: int = 8,
-         auto_refresh: bool = True) -> tuple[str, list[dict[str, Any]]]:
-    """('fts5', hits), or ('json', hits) when FTS5 or its DB is unavailable."""
+         auto_refresh: bool = True, overrides: dict[str, Any] | None = None) -> tuple[str, list[dict[str, Any]]]:
+    """('fts5', hits), or ('json', hits) when FTS5 or its DB is unavailable.
+
+    A hit whose file no longer matches the indexed state has `stale: True`. `overrides` replaces keys of the
+    `rank` / `priors` config sections (used by evaluations).
+    """
     limit = max(1, min(int(limit), 50))
     if auto_refresh or not is_built(root):
         try:
@@ -274,18 +279,45 @@ def find(root: Path, query: str, *, category: str | None = None, limit: int = 8,
                 raise
     cfg = load_config(root)
     search = cfg["search"]
+    for section, values in (overrides or {}).items():
+        cfg[section] = {**(cfg.get(section) or {}), **values}
+    priors = cfg.get("priors") or {}
     if fts_index.fts5_available() and fts_index.schema_ok(root / fts_index.DB_REL):
         rows = [s for s in cfg.get("sources") or [] if isinstance(s, dict)]
+        commits = history.load(root, priors) if priors.get("cochange") or priors.get("hot") else []
         try:
-            return "fts5", fts_index.find(
+            return "fts5", _flag_stale(root, cfg, fts_index.find(
                 root, query, category=category, limit=limit,
                 rrf_k=int(search.get("rrf_k", 60)), snippet_bytes=int(search.get("snippet_bytes", 800)),
                 recency_categories=frozenset(str(s.get("category")) for s in rows if s.get("recency")),
                 family_categories=frozenset(str(s.get("category")) for s in rows if s.get("family")),
-            )
+                rerank=cfg.get("rank"), priors=priors, commits=commits,
+            ))
         except (FileNotFoundError, sqlite3.Error):
             pass
-    return "json", json_index.find_files(root, query, category=category, limit=limit)
+    return "json", _flag_stale(root, cfg, json_index.find_files(root, query, category=category, limit=limit))
+
+
+def _flag_stale(root: Path, cfg: dict[str, Any], hits: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Mark hits whose file mtime/size differs from the indexed state (refresh skipped, busy or raced)."""
+    sigs = load_state(root).get("sigs") or {}
+    external = {}
+    for src in cfg.get("external_sources") or []:
+        if isinstance(src, dict) and src.get("path"):
+            base = Path(str(src["path"])).expanduser()
+            external[str(src.get("name") or base.name)] = base
+    for h in hits:
+        rel = h["path"]
+        parts = rel.split("/", 2)
+        path = root / rel
+        if len(parts) == 3 and parts[0] == sources.EXTERNAL_PREFIX and parts[1] in external:
+            path = external[parts[1]] / parts[2]
+        try:
+            st = path.stat()
+            h["stale"] = [st.st_mtime_ns, st.st_size] != sigs.get(rel)
+        except OSError:
+            h["stale"] = True
+    return hits
 
 
 def status(root: Path) -> dict[str, Any]:
@@ -334,7 +366,10 @@ def format_hits(hits: list[dict[str, Any]]) -> str:
     """Human/agent readable `path:line` listing."""
     out: list[str] = []
     for h in hits:
-        out.append(f"{h['path']}  [{h['category']}] {h['lines']}L  score={h['score']}  {h['title']}")
+        why = f"  via {', '.join(h['why'])}" if h.get("why") else ""
+        out.append(f"{h['path']}  [{h['category']}] {h['lines']}L  score={h['score']}{why}  {h['title']}")
+        if h.get("stale"):
+            out.append("  STALE: file changed since it was indexed; line numbers may be off, read it directly")
         for s in h.get("snippets") or []:
             out.append(f"  {s['loc']}: {s['text']}")
         if not h.get("snippets"):

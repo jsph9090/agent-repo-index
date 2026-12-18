@@ -1,0 +1,20 @@
+# goal -> files a change for that goal would touch. Frozen corpus: this repository at v0.1.0 (commit e52cfe9).
+cases:
+  - {goal: "refresh lock is taken over while the owner is still alive", expect: [src/repo_index/engine.py, tests/test_index.py]}
+  - {goal: "read guard should also block large files printed with cat", expect: [src/repo_index/guard.py, tests/test_guard.py]}
+  - {goal: "add a new tool to the MCP server", expect: [src/repo_index/mcp_server.py, tests/test_cli_mcp.py]}
+  - {goal: "redact another kind of credential before indexing", expect: [src/repo_index/secrets.py, tests/test_index.py]}
+  - {goal: "snippet is cut in the middle of a multibyte character", expect: [src/repo_index/fts_index.py, tests/test_index.py]}
+  - {goal: "change the chunking of long markdown sections", expect: [src/repo_index/fts_index.py, tests/test_index.py]}
+  - {goal: "new option in the config file template", expect: [src/repo_index/config.py, README.md]}
+  - {goal: "git hooks overwrite an existing post-merge script", expect: [src/repo_index/hooks.py]}
+  - {goal: "add a command line flag to find", expect: [src/repo_index/cli.py, README.md]}
+  - {goal: "eval reports hit rate of queries", expect: [src/repo_index/evaluate.py, src/repo_index/cli.py]}
+  - {goal: "extract section headings from yaml and html files", expect: [src/repo_index/sources.py]}
+  - {goal: "fallback search when FTS5 is unavailable", expect: [src/repo_index/json_index.py, src/repo_index/engine.py]}
+  - {goal: "antigravity hook matcher for the read guard", expect: [adapters/antigravity/.agents/hooks.json, src/repo_index/guard.py]}
+  - {goal: "bump the version of the Claude Code plugin and Gemini extension", expect: [plugins/repo-index/.claude-plugin/plugin.json, gemini-extension.json, src/repo_index/__init__.py, pyproject.toml]}
+  - {goal: "leak test should detect another private pattern", expect: [tests/test_no_leak.py]}
+  - {goal: "respect gitignore when scanning source files", expect: [src/repo_index/sources.py, tests/test_index.py]}
+  - {goal: "status shows the index is stale after files changed", expect: [src/repo_index/engine.py, tests/test_index.py]}
+  - {goal: "atomic replace fails on windows while a reader holds the file", expect: [src/repo_index/util.py]}

@@ -72,6 +72,24 @@ search:
   snippet_bytes: 800
   rrf_k: 60
 
+# Rerank on top of the rank fusion (query time, no rebuild needed). 0 / false / 1.0 penalty = off.
+rank:
+  identifier_variants: true   # parse config ~ parseConfig ~ parse_config
+  definition_boost: 0.5       # files defining a name the query spells
+  multi_hit: 0                # per extra matching chunk in a file (max 5); try 0.05
+  test_penalty: 1.0           # score factor for test files unless the query mentions tests; try 0.7
+  legacy_penalty: 1.0         # score factor for legacy / vendor / stub code; try 0.5
+
+# Signals from git history and file names (query time). 0 = off; max_commits 0 reads no history.
+priors:
+  cochange: 0.4               # files that changed together with the top hits
+  cochange_min: 2             # commits two files must share
+  hot: 0.2                    # often and recently edited files
+  hot_half_life_days: 30
+  paired_test: 0.3            # test_x.py <-> x.py, x.test.ts <-> x.ts, x_test.go <-> x.go
+  max_commits: 500
+  max_commit_files: 30        # bigger commits are ignored
+
 read_guard:
   enabled: true
   max_whole_read_kb: 16

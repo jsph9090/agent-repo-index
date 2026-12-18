@@ -42,10 +42,11 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--json", action="store_true")
     p.add_argument("--no-refresh", action="store_true")
     add("status", "index freshness").add_argument("--json", action="store_true")
-    p = add("eval", "hit rate on a cases file")
+    p = add("eval", "recall / precision / MRR on a cases file")
     p.add_argument("cases", nargs="?", help=f"YAML cases file (default: {evaluate.DEFAULT_CASES})")
     p.add_argument("--json", action="store_true")
     p.add_argument("--min-top3", type=float, help="exit 1 when the top-3 percentage is lower")
+    p.add_argument("--k", type=int, action="append", help="cut-off for recall/precision (repeatable; 3 5 10)")
     add("install-git-hooks", "refresh after merge / checkout / rebase")
     p = add("read-guard", "pre-tool hook: block whole-file reads of large text files (JSON on stdin)")
     p.add_argument("--format", choices=("claude", "generic", "antigravity", "exit-code"), default="claude")
@@ -96,13 +97,15 @@ def _run(args: argparse.Namespace) -> int:
             print("\n".join(f"{k}: {v}" for k, v in res.items()))
     elif args.cmd == "eval":
         path = Path(args.cases) if args.cases else root / evaluate.DEFAULT_CASES
-        res = evaluate.evaluate(root, evaluate.load_cases(path))
+        ks = tuple(sorted({max(1, min(k, 50)) for k in args.k or (3, 5, 10)}))
+        res = evaluate.evaluate(root, evaluate.load_cases(path), ks)
         if args.json:
             _dump(res)
         else:
             for row in res["cases"]:
                 print(f"{row['rank'] or 'MISS'}\t{row['q']}")
             print(f"queries={res['queries']} top1={res['top1_pct']}% top3={res['top3_pct']}% engine={res['engine']}")
+            print(" ".join(f"{key}={value}" for key, value in res["metrics"].items()))
         return 1 if args.min_top3 is not None and res["top3_pct"] < args.min_top3 else 0
     elif args.cmd == "install-git-hooks":
         res = hooks.install(root)

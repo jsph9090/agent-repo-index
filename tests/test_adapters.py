@@ -38,6 +38,10 @@ class AdapterTests(unittest.TestCase):
                 self.assertEqual(argv[0], "repo-index", rel)
                 _parser().parse_args(argv[1:])  # exits on an unknown command or option
 
+    def test_antigravity_matcher_covers_every_guarded_tool(self):
+        hooks = load("adapters/antigravity/.agents/hooks.json")["repo-index-read-guard"]["PreToolUse"]
+        self.assertLessEqual({"view_file", "read_file", "run_command"}, set(hooks[0]["matcher"].split("|")))
+
     def test_versions_and_marketplace_source(self):
         for rel in ("gemini-extension.json", "plugins/repo-index/.claude-plugin/plugin.json"):
             self.assertEqual(load(rel)["version"], __version__, rel)

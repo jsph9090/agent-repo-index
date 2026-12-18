@@ -32,8 +32,42 @@ repo-index install-git-hooks     # optional: refresh after merge, checkout, reba
 
 The index lives in `.repo-index/`, which ignores itself in git. `find` refreshes changed files before searching.
 
-Other commands: `refresh [--quiet] [--if-built]`, `eval [cases.yaml]` (hit rate of your own queries), `mcp`,
+Other commands: `refresh [--quiet] [--if-built]`, `eval [cases.yaml]` (recall, precision and MRR), `mcp`,
 `read-guard --format claude|generic|antigravity|exit-code`. All accept `--root`; `REPO_INDEX_ROOT` does the same.
+
+## Ranking
+
+`find` fuses two full-text rankings, then applies rules that need no model:
+
+- **Code-aware rerank:** `parse config` also finds `parseConfig` and `parse_config`; a file that defines a matching
+  name beats one that only uses it.
+- **Git priors:** files that changed together with the top hits, often and recently edited files, and the test (or
+  source) partner of a top hit are boosted. A hit added or raised this way says `via co-change` or `via paired-test`.
+- **Stale warning:** a hit marked `STALE` changed after it was indexed; read the file itself.
+
+### Measuring it on your repository
+
+```yaml
+# .repo-index-eval.yaml
+cases:
+  - {goal: "read guard misses a shell command", expect: [src/guard.py, tests/test_guard.py]}
+```
+
+`repo-index eval` prints recall@k, precision@k (`--k`, default 3 5 10) and MRR. `python eval/replay.py <repo>` in this
+source tree replays past commits (goal = commit subject, expected = modified files, index and history = the parent
+commit) and prints one row per rule.
+
+Recall@10, v0.1 to v0.2 (60 replayed commits per public repository; 18 fixed goals on this one):
+
+| corpus | v0.1 | v0.2 |
+| --- | --- | --- |
+| pallets/click `656c391` | 0.533 | 0.604 |
+| spf13/cobra `27be414` | 0.856 | 0.881 |
+| encode/httpx `e347fb5` | 0.548 | 0.618 |
+| expressjs/express `43fca52d` | 0.843 | 0.843 |
+| this repository `e52cfe9` | 0.889 | 0.889 |
+
+Commit subjects are short and the samples small: read this as a direction, and measure your own repository.
 
 ## Agent setup
 
@@ -106,6 +140,12 @@ Every key is optional. `repo-index init` writes the full default file with comme
 | `redact_patterns` | `[]` | Extra regular expressions to redact |
 | `collapse_html_twin` | `true` | Index `page.md` instead of its `page.html` twin |
 | `search.chunk_kb` / `snippet_bytes` / `rrf_k` | `4` / `800` / `60` | Chunk size, snippet size, rank fusion constant |
+| `rank.identifier_variants` / `definition_boost` | `true` / `0.5` | Identifier spellings; boost for defining files |
+| `rank.multi_hit` / `test_penalty` / `legacy_penalty` | `0` / `1.0` / `1.0` | Optional rules, off: they did not help in the measurements |
+| `priors.cochange` / `cochange_min` | `0.4` / `2` | Boost for files committed with the top hits |
+| `priors.hot` / `hot_half_life_days` | `0.2` / `30` | Boost for recently, often edited files |
+| `priors.paired_test` | `0.3` | Surface the test or source partner of a top hit |
+| `priors.max_commits` / `max_commit_files` | `500` / `30` | History read (`0` = none); bigger commits are ignored |
 | `read_guard.enabled` / `max_whole_read_kb` | `true` / `16` | Block whole-file reads above this size |
 
 `REPO_INDEX_READ_GUARD=0` turns the guard off for a session.

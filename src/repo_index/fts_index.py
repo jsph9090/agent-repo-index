@@ -17,7 +17,7 @@ import sqlite3
 from pathlib import Path
 from typing import Any, Iterable
 
-from repo_index import json_index
+from repo_index import json_index, rank
 from repo_index.sources import Entry
 from repo_index.util import DATA_DIR, data_dir, fold, replace, temp_path
 
@@ -354,8 +354,13 @@ def find(
     recency_categories: frozenset[str] = frozenset(),
     family_categories: frozenset[str] = frozenset(),
     snippets_per_file: int = 2,
+    rerank: dict[str, Any] | None = None,
+    priors: dict[str, Any] | None = None,
+    commits: list[list[Any]] | None = None,
 ) -> list[dict[str, Any]]:
-    """File hits {score, path, category, lines, title, matched_sections, snippets[{line, loc, text}]}.
+    """File hits {score, path, category, lines, title, matched_sections, snippets[{line, loc, text}], why}.
+
+    `rerank` / `priors` are the config sections of the same names (None or {} = plain RRF ranking).
 
     Raises FileNotFoundError when the DB is missing, sqlite3.Error when it is unusable.
     """
@@ -366,12 +371,18 @@ def find(
     tokens = query_tokens(query)
     if not tokens:
         return []
+    rerank, priors = rerank or {}, priors or {}
+    reranker = rank.Reranker(query, tokens, rerank)
     con = _connect_ro(db_path)
     try:
         depth = max(300, limit * 12)
         porter = _ranked(con, "fts_porter", _match_expr(tokens), depth, category)
         trigram = _ranked(con, "fts_trigram", _match_expr(tokens, 3), depth, category)
-        scores = rrf([porter, trigram], k)
+        rankings = [porter, trigram]
+        variants = rank.query_variants(query, tokens) if rerank.get("identifier_variants") else []
+        if variants:
+            rankings.append(_ranked(con, "fts_trigram", _match_expr(variants, 3), depth, category))
+        scores = rrf(rankings, k)
         # files named after the query are candidates even when long noisy files fill the BM25 pool
         files = {r[0]: r for r in con.execute("SELECT path, category, lines, title, weight FROM files")}
         named = [
@@ -399,7 +410,7 @@ def find(
         stems = [_stem(t) for t in tokens]
         idents = _identifiers(tokens)
         today = dt.date.today()
-        ranked: list[tuple[float, str]] = []
+        file_scores: dict[str, float] = {}
         for path, chunks in by_file.items():
             meta = files.get(path)
             if not meta or (category and meta[1] != category):
@@ -419,8 +430,10 @@ def find(
                     score *= 1.8
             if meta[1] in recency_categories:
                 score *= _recency(path, today)
-            ranked.append((score, path))
-        ranked.sort(key=lambda t: (-t[0], t[1]))
+            file_scores[path] = score * reranker.factor(path, [c[3] for c in chunks])
+        allowed = [p for p, r in files.items() if not category or r[1] == category]
+        file_scores, why = rank.apply_priors(file_scores, allowed, commits or [], priors)
+        ranked = sorted(((s, p) for p, s in file_scores.items()), key=lambda t: (-t[0], t[1]))
         out: list[dict[str, Any]] = []
         families: dict[str, int] = {}
         for score, path in ranked:
@@ -431,7 +444,11 @@ def find(
                 continue
             sections: list[dict[str, Any]] = []
             snippets: list[dict[str, Any]] = []
-            for _, heading, start, content in by_file[path][:snippets_per_file]:
+            matched = by_file.get(path) or [  # surfaced by a prior only: show how the file starts
+                (0.0, r[0], r[1], r[2]) for r in con.execute(
+                    "SELECT heading, start_line, content FROM chunks WHERE path=? ORDER BY id LIMIT 1", (path,))
+            ]
+            for _, heading, start, content in matched[:snippets_per_file]:
                 line, text = make_snippet(content, start, tokens, snip_bytes)
                 if heading and heading not in {sec["text"] for sec in sections}:
                     sections.append({"line": start, "text": heading})
@@ -445,6 +462,7 @@ def find(
                     "title": title,
                     "matched_sections": sections,
                     "snippets": snippets,
+                    "why": why.get(path, []),
                 }
             )
             if len(out) >= limit:
