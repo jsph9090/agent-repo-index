@@ -37,6 +37,7 @@ class InstallTests(unittest.TestCase):
         )
         patch_env.start()
         self.addCleanup(patch_env.stop)
+        os.environ.pop("CLINE_MCP_SETTINGS_PATH", None)
         patch_which = mock.patch("repo_index.install.shutil.which", return_value=None)
         patch_which.start()
         self.addCleanup(patch_which.stop)
@@ -242,9 +243,210 @@ class InstallTests(unittest.TestCase):
         bad = self.project / ".cursor" / "mcp.json"
         bad.parent.mkdir(parents=True)
         bad.write_text("{broken json", encoding="utf-8")
-        with self.assertRaises(ValueError):
-            install.install(self.project, client="cursor", scope="project", home=self.home)
+        res = install.install(self.project, client="cursor", scope="project", home=self.home)
+        self.assertEqual(len(res["errors"]), 1)
+        self.assertEqual(res["errors"][0]["client"], "cursor")
+        self.assertEqual(res["changes"], [])
         self.assertEqual(bad.read_text(encoding="utf-8"), "{broken json")
+
+        env = {**ENV, "HOME": str(self.home), "USERPROFILE": str(self.home)}
+        proc = subprocess.run(
+            [sys.executable, "-m", "repo_index", "--root", str(self.project), "install", "--client", "cursor"],
+            env=env, capture_output=True, text=True, timeout=60,
+        )
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("error [cursor]", proc.stdout)
+
+    def test_codex_toml_preserves_user_keys_subtables_and_blank_lines(self):
+        codex_path = self.home / ".codex" / "config.toml"
+        codex_path.parent.mkdir(parents=True)
+        orig_toml = (
+            "[mcp_servers.repo-index]\n"
+            'command = "old-repo-index"\n'
+            'args = ["mcp"]\n'
+            "startup_timeout_sec = 30\n"
+            'cwd = "/custom"\n'
+            "\n"
+            "[mcp_servers.repo-index.env]\n"
+            'PATH = "/opt/bin"\n'
+            "\n"
+            "[profiles.fast]\n"
+            'approval_policy = "never"\n'
+        )
+        codex_path.write_text(orig_toml, encoding="utf-8")
+
+        res = install.install(self.project, client="codex", scope="user", home=self.home)
+        self.assertEqual(len(res["changes"]), 1)
+        merged = codex_path.read_text(encoding="utf-8")
+        self._assert_valid_toml(merged)
+        self.assertIn('command = "repo-index"', merged)
+        self.assertIn("startup_timeout_sec = 30", merged)
+        self.assertIn('cwd = "/custom"', merged)
+        self.assertIn("[mcp_servers.repo-index.env]\nPATH = \"/opt/bin\"\n\n[profiles.fast]", merged)
+        self.assertIn('cwd = "/custom"\n\n[mcp_servers.repo-index.env]', merged)
+
+        # Idempotent when user keys/subtables are present
+        res2 = install.install(self.project, client="codex", scope="user", home=self.home)
+        self.assertEqual(res2["changes"], [])
+
+    def test_json_clients_preserve_user_keys(self):
+        cursor_cfg = self.project / ".cursor" / "mcp.json"
+        cursor_cfg.parent.mkdir(parents=True)
+        cursor_cfg.write_text(json.dumps({
+            "mcpServers": {
+                "repo-index": {
+                    "command": "old-cmd",
+                    "args": ["mcp"],
+                    "env": {"FOO": "bar"},
+                    "cwd": "/custom",
+                    "timeout": 30000,
+                    "startup_timeout_sec": 30,
+                }
+            }
+        }, indent=2) + "\n", encoding="utf-8")
+
+        oc_cfg = self.project / "opencode.json"
+        oc_cfg.write_text(json.dumps({
+            "mcp": {
+                "servers": {
+                    "repo-index": {
+                        "type": "local",
+                        "command": ["old-cmd", "mcp"],
+                        "cwd": "/my/cwd",
+                        "timeout": 5000,
+                        "environment": {"A": "1"},
+                    }
+                }
+            }
+        }, indent=2) + "\n", encoding="utf-8")
+
+        install.install(self.project, client="cursor", scope="project", home=self.home)
+        c_entry = json.loads(cursor_cfg.read_text(encoding="utf-8"))["mcpServers"]["repo-index"]
+        self.assertEqual(c_entry["command"], "repo-index")
+        self.assertEqual(c_entry["args"], ["mcp", "--root", "${workspaceFolder}"])
+        self.assertEqual(c_entry["env"], {"FOO": "bar"})
+        self.assertEqual(c_entry["cwd"], "/custom")
+        self.assertEqual(c_entry["timeout"], 30000)
+        self.assertEqual(c_entry["startup_timeout_sec"], 30)
+
+        install.install(self.project, client="opencode", scope="project", home=self.home)
+        oc_entry = json.loads(oc_cfg.read_text(encoding="utf-8"))["mcp"]["servers"]["repo-index"]
+        self.assertEqual(oc_entry["command"], ["repo-index", "mcp"])
+        self.assertEqual(oc_entry["cwd"], "/my/cwd")
+        self.assertEqual(oc_entry["timeout"], 5000)
+        self.assertEqual(oc_entry["environment"], {"A": "1"})
+
+        # Idempotent second pass leaves both untouched
+        self.assertEqual(install.install(self.project, client="cursor", scope="project", home=self.home)["changes"], [])
+        self.assertEqual(install.install(self.project, client="opencode", scope="project", home=self.home)["changes"], [])
+
+    def test_resolve_home_windows_and_posix(self):
+        msys_home = self.home / "msys_home"
+        real_profile = self.home / "real_profile"
+        msys_home.mkdir()
+        real_profile.mkdir()
+        with mock.patch.dict(os.environ, {"HOME": str(msys_home), "USERPROFILE": str(real_profile)}):
+            with mock.patch("repo_index.install._is_windows", return_value=True):
+                self.assertEqual(install._resolve_home(None), real_profile.resolve())
+            with mock.patch("repo_index.install._is_windows", return_value=False):
+                self.assertEqual(install._resolve_home(None), msys_home.resolve())
+            self.assertEqual(install._resolve_home(self.home), self.home.resolve())
+
+    def test_cline_paths_env_override_and_project_scope(self):
+        # Undocumented ~/.cline/mcp.json is ignored; default is ~/.cline/data/settings/cline_mcp_settings.json
+        legacy = self.home / ".cline" / "mcp.json"
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text("{}", encoding="utf-8")
+        expected_default = self.home / ".cline" / "data" / "settings" / "cline_mcp_settings.json"
+        self.assertEqual(install.client_paths(self.project, "cline", "user", home=self.home)["mcp"], expected_default)
+
+        # CLINE_MCP_SETTINGS_PATH override is honored first
+        override = self.home / "custom_cline" / "settings.json"
+        with mock.patch.dict(os.environ, {"CLINE_MCP_SETTINGS_PATH": str(override)}):
+            install.install(self.project, client="cline", scope="user", home=self.home)
+        self.assertTrue(override.is_file())
+        self.assertIn("repo-index", json.loads(override.read_text(encoding="utf-8"))["mcpServers"])
+
+        # Project scope has no config file, prints clear message pointing to --scope user, writes nothing
+        self.assertEqual(install.client_paths(self.project, "cline", "project", home=self.home), {})
+        (self.project / ".clinerules").write_text("rule\n", encoding="utf-8")
+        self.assertNotIn("cline", install.detect_clients(self.project, "project", home=self.home))
+
+        auto_res = install.install(self.project, client="auto", scope="project", home=self.home)
+        self.assertEqual(auto_res["changes"], [])
+        self.assertFalse((self.project / ".cline" / "mcp.json").exists())
+
+        proj_res = install.install(self.project, client="cline", scope="project", home=self.home)
+        self.assertEqual(proj_res["changes"], [])
+        self.assertIn("--scope user", install.format_result(proj_res))
+        self.assertFalse((self.project / ".cline" / "mcp.json").exists())
+
+    def test_uninstall_creates_backup_on_modify_and_delete(self):
+        claude_user = self.home / ".claude.json"
+        claude_user.write_text(json.dumps({"mcpServers": {"other": {"command": "o"}}}, indent=2) + "\n", encoding="utf-8")
+        install.install(self.project, client="claude", scope="user", home=self.home)
+        pre_uninstall = claude_user.read_text(encoding="utf-8")
+        install.uninstall(self.project, client="claude", scope="user", home=self.home)
+        self.assertEqual(claude_user.with_name(".claude.json.bak").read_text(encoding="utf-8"), pre_uninstall)
+
+        cursor_cfg = self.project / ".cursor" / "mcp.json"
+        install.install(self.project, client="cursor", scope="project", home=self.home)
+        pre_del = cursor_cfg.read_text(encoding="utf-8")
+        install.uninstall(self.project, client="cursor", scope="project", home=self.home)
+        self.assertFalse(cursor_cfg.exists())
+        self.assertEqual(cursor_cfg.with_name("mcp.json.bak").read_text(encoding="utf-8"), pre_del)
+
+    def test_preserves_lf_and_crlf_line_endings(self):
+        codex_path = self.home / ".codex" / "config.toml"
+        codex_path.parent.mkdir(parents=True)
+        with codex_path.open("w", encoding="utf-8", newline="") as fh:
+            fh.write("[profiles.fast]\napproval_policy = \"never\"\n")
+        install.install(self.project, client="codex", scope="user", home=self.home)
+        self.assertNotIn(b"\r\n", codex_path.read_bytes())
+
+        cursor_cfg = self.project / ".cursor" / "mcp.json"
+        cursor_cfg.parent.mkdir(parents=True)
+        with cursor_cfg.open("w", encoding="utf-8", newline="") as fh:
+            fh.write('{\r\n  "mcpServers": {\r\n    "other": {"command": "x"}\r\n  }\r\n}\r\n')
+        install.install(self.project, client="cursor", scope="project", home=self.home)
+        raw = cursor_cfg.read_bytes()
+        self.assertIn(b"\r\n", raw)
+        self.assertNotIn(b"\n", raw.replace(b"\r\n", b""))
+
+    def test_bom_jsonc_and_plan_all_then_apply(self):
+        # UTF-8 BOM in .cursor/mcp.json loads cleanly
+        cursor_cfg = self.project / ".cursor" / "mcp.json"
+        cursor_cfg.parent.mkdir(parents=True)
+        cursor_cfg.write_bytes(b'\xef\xbb\xbf{"mcpServers": {"other": {"command": "x"}}}\n')
+
+        # JSONC in .gemini/settings.json fails per-client while cursor & codex still succeed
+        gem_cfg = self.project / ".gemini" / "settings.json"
+        gem_cfg.parent.mkdir(parents=True)
+        gem_cfg.write_text('{\n  // comment\n  "theme": "dark"\n}\n', encoding="utf-8")
+        (self.project / ".codex").mkdir(parents=True)
+
+        # Broken second file in claude prevents partial write of .mcp.json
+        claude_hooks = self.project / ".claude" / "settings.json"
+        claude_hooks.parent.mkdir(parents=True)
+        claude_hooks.write_text("{bad json", encoding="utf-8")
+
+        res = install.install(self.project, client="auto", scope="project", home=self.home)
+        err_clients = {e["client"] for e in res["errors"]}
+        self.assertEqual(err_clients, {"claude", "gemini"})
+        self.assertFalse((self.project / ".mcp.json").exists())
+        self.assertIn("// comment", gem_cfg.read_text(encoding="utf-8"))
+        self.assertIn("repo-index", json.loads(cursor_cfg.read_text(encoding="utf-8-sig"))["mcpServers"])
+        self.assertTrue((self.project / ".codex" / "config.toml").is_file())
+        out_txt = install.format_result(res)
+        self.assertIn("error [gemini]", out_txt)
+        self.assertIn("error [claude]", out_txt)
+
+    def test_antigravity_no_hooks_still_installs_rule(self):
+        base = self.project / ".agents"
+        install.install(self.project, client="antigravity", scope="project", no_hooks=True, home=self.home)
+        self.assertTrue((base / "mcp_config.json").is_file())
+        self.assertTrue((base / "rules" / "repo-index.md").is_file())
+        self.assertFalse((base / "hooks.json").exists())
 
     def test_cli_install_and_uninstall_isolated_home(self):
         (self.project / ".cursor").mkdir()

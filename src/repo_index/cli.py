@@ -178,8 +178,10 @@ def _run(args: argparse.Namespace) -> int:
         if args.json:
             _dump(res)
         else:
-            print(install.format_result(res))
-        return 0
+            out = install.format_result(res)
+            if out:
+                print(out)
+        return 2 if res.get("errors") else 0
     return 0
 
 

@@ -72,4 +72,4 @@ python bench/run.py tasks.yaml \
 
 - LLM runs are stochastic: compare across multiple tasks or repeated trials rather than a single run.
 - User-level configs (`~/.claude`, `~/.gemini`, etc.) can affect the **OFF** arm if you have `repo-index` installed globally (`--scope user`). Uninstall user-scope config or run with an isolated `HOME` before benchmarking.
-- The **OFF** arm has no `observe` hook, so `Off Files` shows `n/a` unless the agent CLI emits `files_read` in its JSON output.
+- For clients with hooks (`claude`, `gemini`, `antigravity`), the **OFF** arm installs only the passive `observe` post-tool hook (writing its log outside the workspace) so `Off Files` is comparable without creating `.repo-index/` or enabling MCP/read-guard. Other clients show `n/a` unless their JSON output reports `files_read`.

@@ -12,10 +12,12 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -64,21 +66,33 @@ def load_tasks(path: Path) -> list[dict[str, Any]]:
     return tasks
 
 
-def render_command(template: str, variables: dict[str, str]) -> tuple[list[str], bool]:
+def render_command(template: str, variables: dict[str, str], *, resolve_bin: bool = True) -> tuple[list[str], bool]:
     """Tokenize an agent CLI template and substitute placeholders safely without shell expansion."""
     tokens = shlex.split(template, posix=os.name != "nt")
-    argv: list[str] = []
-    used_goal = False
+    stripped_tokens: list[str] = []
     for tok in tokens:
         if len(tok) >= 2 and tok[0] == tok[-1] and tok[0] in ('"', "'"):
             tok = tok[1:-1]
-        if "{goal}" in tok or "{prompt}" in tok:
+        stripped_tokens.append(tok)
+    if not stripped_tokens:
+        raise ValueError("agent command template is empty")
+    resolved = shutil.which(stripped_tokens[0])
+    exe = resolved or stripped_tokens[0]
+    is_batch = Path(exe).suffix.lower() in (".cmd", ".bat")
+    if resolve_bin and resolved:
+        stripped_tokens[0] = resolved
+
+    argv: list[str] = []
+    used_goal = False
+    for tok in stripped_tokens:
+        has_goal = "{goal}" in tok or "{prompt}" in tok
+        if is_batch and has_goal:
+            continue
+        if has_goal:
             used_goal = True
         for key, val in variables.items():
             tok = tok.replace(f"{{{key}}}", val)
         argv.append(tok)
-    if not argv:
-        raise ValueError("agent command template is empty")
     return argv, used_goal
 
 
@@ -176,13 +190,14 @@ def extract_tokens(stdout: str) -> dict[str, int | None]:
     return {"input": inp, "output": out, "total": tot}
 
 
-def extract_files_read(stdout: str, workdir: Path) -> tuple[int | None, int, int]:
+def extract_files_read(stdout: str, workdir: Path, *, stats_file: Path | None = None) -> tuple[int | None, int, int]:
     """Return (distinct_files_read_or_None, finds, blocks) from observe log and/or agent JSON."""
     finds = blocks = 0
     observed_files: set[str] = set()
     saw_observe = False
-    if (workdir / stats.STATS_REL).is_file():
-        for ev in stats.load_events(workdir):
+    log_path = stats_file if stats_file is not None else (workdir / stats.STATS_REL)
+    if log_path.is_file():
+        for ev in stats.load_events(workdir, log_path=log_path):
             kind = ev.get("ev")
             if kind == "find":
                 finds += 1
@@ -207,13 +222,15 @@ def extract_files_read(stdout: str, workdir: Path) -> tuple[int | None, int, int
 
 def prepare_workspace(repo_spec: str, commit: str, dest: Path, base_dir: Path) -> None:
     """Create a clean copy/clone of `repo_spec` at `commit` inside `dest`."""
+    if commit and commit != "HEAD" and commit.startswith("-"):
+        raise ValueError(f"invalid git ref: {commit!r}")
     candidate = (base_dir / repo_spec).resolve() if not Path(repo_spec).is_absolute() else Path(repo_spec)
     if candidate.is_dir():
         if (candidate / ".git").exists():
-            subprocess.run(["git", "clone", "--quiet", str(candidate), str(dest)],
+            subprocess.run(["git", "clone", "--quiet", "--", str(candidate), str(dest)],
                            check=True, capture_output=True, text=True)
             if commit and commit != "HEAD":
-                subprocess.run(["git", "-C", str(dest), "checkout", "--quiet", commit],
+                subprocess.run(["git", "-C", str(dest), "checkout", "--quiet", "--end-of-options", commit],
                                check=True, capture_output=True, text=True)
         else:
             shutil.copytree(
@@ -223,11 +240,63 @@ def prepare_workspace(repo_spec: str, commit: str, dest: Path, base_dir: Path) -
                 ignore=shutil.ignore_patterns(".git", ".repo-index", "__pycache__", ".venv"),
             )
     else:
-        subprocess.run(["git", "clone", "--quiet", repo_spec, str(dest)],
+        subprocess.run(["git", "clone", "--quiet", "--", repo_spec, str(dest)],
                        check=True, capture_output=True, text=True)
         if commit and commit != "HEAD":
-            subprocess.run(["git", "-C", str(dest), "checkout", "--quiet", commit],
+            subprocess.run(["git", "-C", str(dest), "checkout", "--quiet", "--end-of-options", commit],
                            check=True, capture_output=True, text=True)
+
+
+def _kill_process_tree(proc: subprocess.Popen[str]) -> None:
+    if os.name == "nt":
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                timeout=10,
+            )
+    else:
+        with contextlib.suppress(OSError):
+            os.killpg(proc.pid, signal.SIGKILL)
+    with contextlib.suppress(OSError):
+        proc.kill()
+
+
+def _run_subprocess(cmd: list[str] | str, *, cwd: Path, input_text: str | None = None,
+                    timeout: int, env: dict[str, str], shell: bool = False) -> tuple[int, str, str, bool]:
+    kwargs: dict[str, Any] = {
+        "cwd": str(cwd),
+        "stdin": subprocess.PIPE if input_text is not None else subprocess.DEVNULL,
+        "stdout": subprocess.PIPE,
+        "stderr": subprocess.PIPE,
+        "text": True,
+        "encoding": "utf-8",
+        "errors": "replace",
+        "env": env,
+        "shell": shell,
+    }
+    if os.name == "nt":
+        kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+    else:
+        kwargs["start_new_session"] = True
+    proc = subprocess.Popen(cmd, **kwargs)
+    try:
+        stdout, stderr = proc.communicate(input=input_text, timeout=timeout)
+        return proc.returncode, stdout, stderr, False
+    except subprocess.TimeoutExpired as exc:
+        _kill_process_tree(proc)
+        try:
+            stdout, stderr = proc.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
+                if stream is not None:
+                    with contextlib.suppress(OSError):
+                        stream.close()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=5)
+            stdout = exc.stdout.decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
+            stderr = exc.stderr.decode("utf-8", "replace") if isinstance(exc.stderr, bytes) else (exc.stderr or "")
+        return -1, stdout or "", stderr or "", True
 
 
 def run_arm(task: dict[str, Any], arm: str, *, agent_cmd: str, client: str, base_dir: Path,
@@ -243,6 +312,7 @@ def run_arm(task: dict[str, Any], arm: str, *, agent_cmd: str, client: str, base
                 agent_cmd,
                 {"goal": task["goal"], "prompt": task["goal"], "repo": str(workdir),
                  "workdir": str(workdir), "mode": arm},
+                resolve_bin=False,
             )
             return {
                 "arm": arm,
@@ -258,59 +328,47 @@ def run_arm(task: dict[str, Any], arm: str, *, agent_cmd: str, client: str, base
             }
 
         prepare_workspace(task["repo"], task["commit"], workdir, base_dir)
+        env = dict(os.environ)
+        env["REPO_INDEX_ROOT"] = str(workdir)
+        off_stats_file: Path | None = None
         if arm == "on":
+            env.pop(stats.STATS_FILE_ENV, None)
             engine.refresh(workdir, full=True)
             install.install(workdir, client=client, scope="project", no_hooks=False, dry_run=False, home=home)
         else:
             install.uninstall(workdir, client=client, scope="project", dry_run=False, home=home)
             shutil.rmtree(workdir / ".repo-index", ignore_errors=True)
+            install.install_observe_hook(workdir, client=client, scope="project", dry_run=False, home=home)
+            off_stats_file = Path(tmp) / "off-observe" / "stats.jsonl"
+            env[stats.STATS_FILE_ENV] = str(off_stats_file)
 
         argv, used_goal = render_command(
             agent_cmd,
             {"goal": task["goal"], "prompt": task["goal"], "repo": str(workdir),
              "workdir": str(workdir), "mode": arm},
+            resolve_bin=True,
         )
-        env = dict(os.environ)
-        env["REPO_INDEX_ROOT"] = str(workdir)
         t0 = time.monotonic()
-        try:
-            agent_proc = subprocess.run(
-                argv,
-                cwd=str(workdir),
-                input=None if used_goal else task["goal"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=task["timeout"],
-                env=env,
-            )
-            agent_rc = agent_proc.returncode
-            stdout = agent_proc.stdout
-            timed_out = False
-        except subprocess.TimeoutExpired as exc:
-            agent_rc = -1
-            stdout = (exc.stdout or b"").decode("utf-8", "replace") if isinstance(exc.stdout, bytes) else (exc.stdout or "")
-            timed_out = True
+        agent_rc, stdout, _stderr, timed_out = _run_subprocess(
+            argv,
+            cwd=workdir,
+            input_text=None if used_goal else task["goal"],
+            timeout=task["timeout"],
+            env=env,
+            shell=False,
+        )
         wall_s = round(time.monotonic() - t0, 3)
 
-        try:
-            verify_proc = subprocess.run(
-                task["success_cmd"],
-                shell=True,
-                cwd=str(workdir),
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=task["timeout"],
-                env=env,
-            )
-            verify_rc = verify_proc.returncode
-        except subprocess.TimeoutExpired:
-            verify_rc = -1
+        verify_rc, _vout, _verr, _vto = _run_subprocess(
+            task["success_cmd"],
+            cwd=workdir,
+            input_text=None,
+            timeout=task["timeout"],
+            env=env,
+            shell=True,
+        )
         tokens = extract_tokens(stdout)
-        files_read, finds, blocks = extract_files_read(stdout, workdir)
+        files_read, finds, blocks = extract_files_read(stdout, workdir, stats_file=off_stats_file)
         return {
             "arm": arm,
             "dry_run": False,

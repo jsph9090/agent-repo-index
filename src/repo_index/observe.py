@@ -122,7 +122,9 @@ def observe(data: dict[str, Any], root: Path | None = None) -> None:
     if not (tool or found) or _failed(data):
         return
     root = (root or find_root(cwd)).resolve()
-    if not (root / DATA_DIR).is_dir():  # global hooks must not create folders in repos that do not use the tool
+    env_stats = os.environ.get(stats.STATS_FILE_ENV)
+    log_path = Path(env_stats) if env_stats else None
+    if log_path is None and not (root / DATA_DIR).is_dir():  # global hooks must not create folders in repos that do not use the tool
         return
     cfg = stats.settings(root)
     if not stats.enabled(cfg):
@@ -133,14 +135,14 @@ def observe(data: dict[str, Any], root: Path | None = None) -> None:
         event: dict[str, Any] = {"ev": "use", **base, "tool": kind, "paths": paths[: stats.MAX_PATHS]}
         if kind == "read":
             event["ranged"] = bool(ranged)
-        stats.record(root, event, cfg)
+        stats.record(root, event, cfg, log_path=log_path)
 
     if found:
-        stats.record(root, {"ev": "claim", **base}, cfg)
+        stats.record(root, {"ev": "claim", **base}, cfg, log_path=log_path)
     elif tool == "shell":
         command = str(args.get("command") or args.get("CommandLine") or "")
         if _FIND_CMD_RE.search(command):
-            stats.record(root, {"ev": "claim", **base}, cfg)
+            stats.record(root, {"ev": "claim", **base}, cfg, log_path=log_path)
         for kind, paths, ranged in shell_uses(root, command, cwd):
             use(kind, paths, ranged)
     else:

@@ -3,10 +3,12 @@ import json
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from _path import REPO
+from _path import ENV, REPO
 
 sys.path.insert(0, str(REPO / "bench"))
 import run as bench_run  # noqa: E402
@@ -125,6 +127,102 @@ class BenchTests(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertIn("Dry-run plan", proc.stdout)
         self.assertIn("claude -p", proc.stdout)
+
+    def test_render_command_batch_shim_sends_goal_via_stdin(self):
+        with mock.patch("bench.run.shutil.which", return_value=r"C:\npm\claude.cmd") if "bench.run" in sys.modules else mock.patch("run.shutil.which", return_value=r"C:\npm\claude.cmd"):
+            argv, used_goal = bench_run.render_command(
+                'claude -p "{goal}" --output-format json',
+                {"goal": "fix & echo %PATH% | del", "prompt": "fix & echo %PATH% | del"},
+            )
+        self.assertFalse(used_goal)
+        self.assertEqual(argv, [r"C:\npm\claude.cmd", "-p", "--output-format", "json"])
+        self.assertFalse(any("echo" in a for a in argv))
+
+    def test_prepare_workspace_git_separators_and_bad_ref(self):
+        with self.assertRaises(ValueError):
+            bench_run.prepare_workspace(str(self.repo), "--upload-pack=evil", self.base / "dest", self.base)
+
+        calls: list[list[str]] = []
+
+        def fake_run(cmd, **_kw):
+            calls.append(cmd)
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+
+        with mock.patch.object(bench_run.subprocess, "run", side_effect=fake_run):
+            bench_run.prepare_workspace(str(self.repo), "main", self.base / "dest2", self.base)
+        self.assertIn("--", calls[0])
+        self.assertEqual(calls[0][calls[0].index("--") + 1], str(self.repo.resolve()))
+        self.assertIn("--end-of-options", calls[1])
+        self.assertEqual(calls[1][calls[1].index("--end-of-options") + 1], "main")
+
+    def test_run_arm_timeout_kills_process_group(self):
+        hang_py = self.base / "hang_agent.py"
+        hang_py.write_text(
+            "import subprocess, sys, time\n"
+            "subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(30)'])\n"
+            "time.sleep(30)\n",
+            encoding="utf-8",
+        )
+        task = {
+            "id": "hang",
+            "goal": "hang",
+            "repo": str(self.repo),
+            "commit": "HEAD",
+            "success_cmd": f'"{Path(sys.executable).as_posix()}" -c "import sys; sys.exit(1)"',
+            "timeout": 1,
+        }
+        t0 = time.monotonic()
+        res = bench_run.run_arm(
+            task,
+            "off",
+            agent_cmd=f'"{Path(sys.executable).as_posix()}" "{hang_py.as_posix()}"',
+            client="claude",
+            base_dir=self.base,
+            home=self.base / "home",
+        )
+        elapsed = time.monotonic() - t0
+        self.assertTrue(res["timed_out"])
+        self.assertFalse(res["success"])
+        self.assertLess(elapsed, 10.0)
+
+    def test_off_arm_installs_observe_only_hook_for_files_read(self):
+        obs_agent = self.base / "obs_agent.py"
+        obs_agent.write_text(
+            "import json, os, subprocess, sys\n"
+            "from pathlib import Path\n"
+            "root = Path.cwd()\n"
+            "assert not (root / '.repo-index').exists()\n"
+            "assert not (root / '.mcp.json').exists()\n"
+            "settings = json.loads((root / '.claude' / 'settings.json').read_text(encoding='utf-8'))\n"
+            "hooks = settings['hooks']\n"
+            "assert list(hooks.keys()) == ['PostToolUse']\n"
+            "for f in ('calc.py', 'test_calc.py'):\n"
+            "    payload = json.dumps({'hook_event_name': 'PostToolUse', 'tool_name': 'Read', 'tool_input': {'file_path': f}, 'cwd': str(root)})\n"
+            "    subprocess.run([sys.executable, '-m', 'repo_index', 'observe'], input=payload, text=True, check=True)\n"
+            "print(json.dumps({'usage': {'input_tokens': 50, 'output_tokens': 10}}))\n",
+            encoding="utf-8",
+        )
+        home = self.base / "home2"
+        home.mkdir()
+        task = {
+            "id": "obs-off",
+            "goal": "read files",
+            "repo": str(self.repo),
+            "commit": "HEAD",
+            "success_cmd": f'"{Path(sys.executable).as_posix()}" -c "import sys; sys.exit(0)"',
+            "timeout": 30,
+        }
+        with mock.patch.dict("os.environ", {"PYTHONPATH": ENV["PYTHONPATH"]}):
+            res = bench_run.run_arm(
+                task,
+                "off",
+                agent_cmd=f'"{Path(sys.executable).as_posix()}" "{obs_agent.as_posix()}"',
+                client="claude",
+                base_dir=self.base,
+                home=home,
+            )
+        self.assertTrue(res["success"])
+        self.assertEqual(res["files_read"], 2)
 
 
 if __name__ == "__main__":

@@ -23,6 +23,7 @@ from typing import Any, Iterator
 from repo_index.util import DATA_DIR
 
 STATS_ENV = "REPO_INDEX_STATS"
+STATS_FILE_ENV = "REPO_INDEX_STATS_FILE"
 STATS_REL = Path(DATA_DIR) / "stats.jsonl"
 DEFAULTS: dict[str, Any] = {"enabled": True, "max_kb": 2048, "window_minutes": 30, "bytes_per_token": 4}
 CAVEAT = ("Caveat: estimated savings assume the agent would otherwise have read the whole files, "
@@ -166,16 +167,25 @@ def _rotate_if_needed(path: Path, extra_bytes: int, half: int) -> None:
             time.sleep(0.02)
 
 
-def record(root: Path, event: dict[str, Any], cfg: dict[str, Any] | None = None) -> None:
+def record(root: Path, event: dict[str, Any], cfg: dict[str, Any] | None = None,
+           *, log_path: Path | None = None) -> None:
     """Append one event; rotates so that the log and its one backup stay within `max_kb`."""
     try:
         cfg = settings(root) if cfg is None else cfg
         if not enabled(cfg):
             return
-        from repo_index.util import data_dir
+        if log_path is None:
+            env_file = os.environ.get(STATS_FILE_ENV)
+            if env_file:
+                log_path = Path(env_file)
+        if log_path is None:
+            from repo_index.util import data_dir
 
-        data_dir(root)
-        path = root / STATS_REL
+            data_dir(root)
+            path = root / STATS_REL
+        else:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            path = log_path
         event = {"t": round(time.time(), 3), **event}
         line = (json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8", "replace")
         half = max(1, int(float(cfg.get("max_kb", DEFAULTS["max_kb"])) * 512))
@@ -220,11 +230,13 @@ def record_find(root: Path, query: str, hits: list[dict[str, Any]], *, tool: str
         pass
 
 
-def load_events(root: Path) -> list[dict[str, Any]]:
+def load_events(root: Path, *, log_path: Path | None = None) -> list[dict[str, Any]]:
     events: list[dict[str, Any]] = []
-    for name in (STATS_REL.name + ".1", STATS_REL.name):
+    base = log_path if log_path is not None else (root / STATS_REL)
+    paths = (base.with_name(base.name + ".1"), base)
+    for path in paths:
         try:
-            lines = (root / DATA_DIR / name).read_text(encoding="utf-8", errors="replace").splitlines()
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
             continue
         for line in lines:
