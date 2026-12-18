@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "agent-repo-index"
+version = "0.1.0"
+description = "Zero-LLM local repository index for AI coding agents (CLI + MCP server)."
+readme = "README.md"
+requires-python = ">=3.10"
+license = "MIT"
+authors = [{name = "jsph9090"}]
+dependencies = ["PyYAML>=5.4"]
+
+[project.scripts]
+repo-index = "repo_index.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/repo_index"]

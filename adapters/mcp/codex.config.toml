@@ -1,0 +1,5 @@
+# ~/.codex/config.toml, or .codex/config.toml in a trusted project.
+# The server indexes the enclosing repository of its working directory; add "--root", "<path>" to pin it.
+[mcp_servers.repo-index]
+command = "repo-index"
+args = ["mcp"]

@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Read|Bash|PowerShell",
+        "hooks": [{"type": "command", "command": "repo-index", "args": ["read-guard", "--format", "claude"], "timeout": 10}]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [{"type": "command", "command": "repo-index", "args": ["refresh", "--quiet", "--if-built"], "timeout": 60}]
+      }
+    ]
+  }
+}

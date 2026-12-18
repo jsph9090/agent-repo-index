@@ -1,0 +1,12 @@
+{
+  "name": "agent-repo-index",
+  "description": "Lean repository context for coding agents.",
+  "owner": {"name": "jsph9090"},
+  "plugins": [
+    {
+      "name": "repo-index",
+      "source": "./plugins/repo-index",
+      "description": "Find first, then read only the matched lines: local repository index, read guard and MCP server."
+    }
+  ]
+}

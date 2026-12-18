@@ -1,0 +1,10 @@
+{
+  "repo-index-read-guard": {
+    "PreToolUse": [
+      {
+        "matcher": "read_file|run_command",
+        "hooks": [{"type": "command", "command": "repo-index read-guard --format antigravity", "timeout": 10}]
+      }
+    ]
+  }
+}

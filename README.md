@@ -1,0 +1,138 @@
+# agent-repo-index
+
+A local repository index for AI coding agents. It gives an agent lean, correct context: search first, get
+`path:line` anchors, read only those lines. No model calls, no network, no service to run. One Python CLI plus an
+MCP server; the per-agent adapters are thin configuration files.
+
+**Why:** agents that open whole files fill their context with text they do not need, and guessing at file names
+misses the right place. An index answers "where is it?" in a few hundred tokens.
+
+## Install
+
+Python 3.10+. Install the CLI so that `repo-index` is on `PATH` (every adapter below calls it):
+
+```sh
+pipx install git+https://github.com/jsph9090/agent-repo-index
+# or
+uv tool install git+https://github.com/jsph9090/agent-repo-index
+# or, inside a virtual environment
+pip install git+https://github.com/jsph9090/agent-repo-index
+```
+
+## Quickstart
+
+```sh
+cd your-project
+repo-index init                  # optional: writes .repo-index.yaml
+repo-index build
+repo-index find parse config     # path:line snippets
+repo-index status
+repo-index install-git-hooks     # optional: refresh after merge, checkout, rebase
+```
+
+The index lives in `.repo-index/`, which ignores itself in git. `find` refreshes changed files before searching.
+
+Other commands: `refresh [--quiet] [--if-built]`, `eval [cases.yaml]` (hit rate of your own queries), `mcp`,
+`read-guard --format claude|generic|antigravity|exit-code`. All accept `--root`; `REPO_INDEX_ROOT` does the same.
+
+## Agent setup
+
+### Claude Code
+
+```text
+/plugin marketplace add jsph9090/agent-repo-index
+/plugin install repo-index@agent-repo-index
+```
+
+The plugin adds the `find-first` skill, a read guard before `Read`/`Bash`/`PowerShell`, an index refresh at session
+start (only when an index exists) and the MCP server.
+Docs: [manifest](https://code.claude.com/docs/en/plugins/manifest-reference),
+[marketplace](https://code.claude.com/docs/en/plugins/marketplace-reference),
+[hooks](https://code.claude.com/docs/en/hooks).
+
+### Gemini CLI
+
+```sh
+gemini extensions install https://github.com/jsph9090/agent-repo-index
+```
+
+Adds the MCP server, `GEMINI.md` context, a `BeforeTool` read guard and a session-start refresh.
+Docs: [extensions](https://geminicli.com/docs/extensions/reference/),
+[hooks](https://github.com/google-gemini/gemini-cli/blob/main/docs/hooks/reference.md).
+
+### Google Antigravity
+
+Copy [`adapters/antigravity/.agents`](adapters/antigravity/.agents) into your project (merge with existing files)
+and set the project path in `mcp_config.json`. For all projects, put the same entries under `~/.gemini/config/`
+(`mcp_config.json`, `hooks.json`, `rules/`). Repository-level MCP servers and hooks may stay blocked until you
+trust the folder. Docs: [locations](https://antigravity.google/docs/customization-discovery),
+[rules](https://antigravity.google/docs/rules), [MCP](https://antigravity.google/docs/mcp),
+[hooks](https://antigravity.google/docs/hooks).
+
+### Codex, Cursor, Cline, OpenCode, DeepSeek and others
+
+Append [`adapters/AGENTS.snippet.md`](adapters/AGENTS.snippet.md) to your `AGENTS.md` (or the agent's rules file),
+then register the MCP server:
+
+| Agent | Example | Where it goes | Docs |
+| --- | --- | --- | --- |
+| Codex | [codex.config.toml](adapters/mcp/codex.config.toml) | `~/.codex/config.toml` | [link](https://developers.openai.com/codex/mcp) |
+| Cursor | [cursor.mcp.json](adapters/mcp/cursor.mcp.json) | `.cursor/mcp.json` | [link](https://cursor.com/docs/mcp) |
+| Cline | [generic.mcp.json](adapters/mcp/generic.mcp.json) | Cline's MCP settings | [link](https://docs.cline.bot/mcp/adding-and-configuring-servers) |
+| OpenCode (v2) | [opencode.json](adapters/mcp/opencode.json) | `opencode.json` | [link](https://opencode.ai/docs/mcp-servers) |
+| Other MCP clients | [generic.mcp.json](adapters/mcp/generic.mcp.json) | per client | |
+
+- **OpenCode v1** puts servers directly under `mcp`, without the `servers` level.
+- **Roo Code:** the extension [has been shut down](https://github.com/RooCodeInc/Roo-Code). Forks that read an
+  `mcpServers` JSON can use the generic example.
+- **DeepSeek models** need no adapter of their own: use the setup of the agent that runs them. With
+  [Claude Code on the DeepSeek API](https://api-docs.deepseek.com/quick_start/agent_integrations/claude_code),
+  install the Claude Code plugin above.
+- **Harnesses with their own pre-tool hooks** can pipe `{"tool_name", "tool_input", "cwd"}` to
+  `repo-index read-guard --format exit-code` (exit 2 and a message on stderr mean "blocked").
+
+## Configuration: `.repo-index.yaml`
+
+Every key is optional. `repo-index init` writes the full default file with comments.
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `respect_gitignore` | `true` | Skip files that git ignores |
+| `defaults.ext` / `max_kb` / `weight` | code and docs / `512` / `1.0` | Which files are indexed, size cap, ranking weight |
+| `exclude` | backups, vendored, build output | Path globs never indexed |
+| `sources` | README, AGENTS, `src`, `docs`, `tests`, rest | Ordered list, first match wins: `path`, `category`, `weight`, `ext`, `max_kb`, `max_age_days`, `max_files`, `include`, `format`, `include_ignored`, `recency`, `family`, `optional` |
+| `external_sources` | `[]` | Read-only folders outside the repo |
+| `exclude_terms.terms` / `max_line_share` | `[]` / `0.2` | Skip files, or blank lines, that hold these words |
+| `redact_patterns` | `[]` | Extra regular expressions to redact |
+| `collapse_html_twin` | `true` | Index `page.md` instead of its `page.html` twin |
+| `search.chunk_kb` / `snippet_bytes` / `rrf_k` | `4` / `800` / `60` | Chunk size, snippet size, rank fusion constant |
+| `read_guard.enabled` / `max_whole_read_kb` | `true` / `16` | Block whole-file reads above this size |
+
+`REPO_INDEX_READ_GUARD=0` turns the guard off for a session.
+
+## Security model
+
+- **The secret filter is pattern-based, not a secret scanner.** Secret-named files are not read, files with a
+  recognised live token are not indexed, and values assigned to password, secret, key and token names (and
+  `Bearer` values) are redacted. Review what you index before using it on sensitive repositories.
+- Known limits: a YAML block scalar (`api_key: |` with the value on the next line) is not redacted; neither is
+  `--password value` without `=`. Names such as `pwd` or `token` also redact ordinary code
+  (`pwd = os.getcwd()`, `token = next(tokens)`), so search can miss those lines.
+- The redaction applies to the index and search results only. It does not stop an agent from reading the file.
+- **The read guard is best-effort**, not a security boundary: other programs, scripts, aliases or unusual shell
+  syntax can still print a whole file. It allows the call when anything goes wrong.
+- `status` (CLI and MCP) returns the absolute path of the repository root, so the model sees it.
+
+## Development
+
+```sh
+python -m unittest discover -s tests -v
+```
+
+## Roadmap
+
+- optional decision layer (context budget + worker selection) planned
+
+## License
+
+[MIT](LICENSE)

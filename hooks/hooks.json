@@ -1,0 +1,15 @@
+{
+  "hooks": {
+    "BeforeTool": [
+      {
+        "matcher": "read_file|run_shell_command",
+        "hooks": [{"type": "command", "name": "repo-index-read-guard", "command": "repo-index read-guard --format generic", "timeout": 10000}]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [{"type": "command", "name": "repo-index-refresh", "command": "repo-index refresh --quiet --if-built", "timeout": 60000}]
+      }
+    ]
+  }
+}

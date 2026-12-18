@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "repo-index": {"command": "repo-index", "args": ["mcp", "--root", "${workspaceFolder}"]}
+  }
+}

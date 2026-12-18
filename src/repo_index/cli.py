@@ -1,0 +1,128 @@
+"""`repo-index` command line (argparse)."""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import sqlite3
+import sys
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from repo_index import __version__, engine, evaluate, guard, hooks, mcp_server
+from repo_index.config import CONFIG_NAME, write_config
+from repo_index.util import data_dir, find_root
+
+ROOT_ENV = "REPO_INDEX_ROOT"
+
+
+def _parser() -> argparse.ArgumentParser:
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument("--root", default=argparse.SUPPRESS,
+                        help=f"repository root (default: ${ROOT_ENV}, else the enclosing git repo / config folder)")
+    ap = argparse.ArgumentParser(prog="repo-index", description="Zero-LLM local repository index.", parents=[common])
+    ap.add_argument("--version", action="version", version=__version__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    def add(name: str, help_: str) -> argparse.ArgumentParser:
+        return sub.add_parser(name, help=help_, parents=[common])
+
+    add("init", f"write {CONFIG_NAME}").add_argument("--force", action="store_true")
+    add("build", "full rebuild")
+    p = add("refresh", "incremental update")
+    p.add_argument("--quiet", action="store_true")
+    p.add_argument("--if-built", action="store_true", help="do nothing when there is no index yet")
+    p = add("find", "search")
+    p.add_argument("query", nargs="+")
+    p.add_argument("--category")
+    p.add_argument("--limit", type=int, default=8)
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--no-refresh", action="store_true")
+    add("status", "index freshness").add_argument("--json", action="store_true")
+    p = add("eval", "hit rate on a cases file")
+    p.add_argument("cases", nargs="?", help=f"YAML cases file (default: {evaluate.DEFAULT_CASES})")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--min-top3", type=float, help="exit 1 when the top-3 percentage is lower")
+    add("install-git-hooks", "refresh after merge / checkout / rebase")
+    p = add("read-guard", "pre-tool hook: block whole-file reads of large text files (JSON on stdin)")
+    p.add_argument("--format", choices=("claude", "generic", "antigravity", "exit-code"), default="claude")
+    add("mcp", "MCP stdio server")
+    return ap
+
+
+def _dump(data: Any) -> None:
+    print(json.dumps(data, ensure_ascii=False, indent=1))
+
+
+def _run(args: argparse.Namespace) -> int:
+    if args.cmd == "read-guard":
+        code, out, err = guard.guard_handle(sys.stdin.buffer.read().decode("utf-8", "replace"), args.format)
+        sys.stdout.write(out)
+        sys.stderr.write(err)
+        return code
+
+    explicit = getattr(args, "root", None) or os.environ.get(ROOT_ENV)
+    root = Path(explicit).resolve() if explicit else find_root()
+    if not root.is_dir():
+        raise RuntimeError(f"not a directory: {root}")
+
+    if args.cmd == "init":
+        written = write_config(root, force=args.force)
+        data_dir(root)
+        print(f"{'wrote' if written else 'kept existing'} {(root / CONFIG_NAME).as_posix()}")
+    elif args.cmd in ("build", "refresh"):
+        if args.cmd == "refresh" and args.if_built and not engine.is_built(root):
+            return 0
+        res = engine.refresh(root, full=args.cmd == "build")
+        if not getattr(args, "quiet", False):
+            _dump(res)
+        return 1 if res["status"] == "busy" and args.cmd == "build" else 0
+    elif args.cmd == "find":
+        name, hits = engine.find(root, " ".join(args.query), category=args.category, limit=args.limit,
+                                 auto_refresh=not args.no_refresh)
+        if args.json:
+            _dump({"engine": name, "hits": hits})
+        else:
+            print(engine.format_hits(hits))
+        return 0 if hits else 1
+    elif args.cmd == "status":
+        res = engine.status(root)
+        if args.json:
+            _dump(res)
+        else:
+            print("\n".join(f"{k}: {v}" for k, v in res.items()))
+    elif args.cmd == "eval":
+        path = Path(args.cases) if args.cases else root / evaluate.DEFAULT_CASES
+        res = evaluate.evaluate(root, evaluate.load_cases(path))
+        if args.json:
+            _dump(res)
+        else:
+            for row in res["cases"]:
+                print(f"{row['rank'] or 'MISS'}\t{row['q']}")
+            print(f"queries={res['queries']} top1={res['top1_pct']}% top3={res['top3_pct']}% engine={res['engine']}")
+        return 1 if args.min_top3 is not None and res["top3_pct"] < args.min_top3 else 0
+    elif args.cmd == "install-git-hooks":
+        res = hooks.install(root)
+        for key, items in res.items():
+            for item in items:
+                print(f"{key}: {item}")
+        return 1 if res["skipped"] else 0
+    elif args.cmd == "mcp":
+        return mcp_server.serve(root)
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure: Any = getattr(stream, "reconfigure", None)
+        if reconfigure:
+            reconfigure(encoding="utf-8", errors="replace")
+    args = _parser().parse_args(argv)
+    try:
+        return _run(args)
+    except (OSError, ValueError, RuntimeError, sqlite3.Error, yaml.YAMLError, re.error) as exc:
+        print(f"repo-index: {exc}", file=sys.stderr)
+        return 2

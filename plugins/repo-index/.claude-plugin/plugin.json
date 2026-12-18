@@ -1,0 +1,14 @@
+{
+  "name": "repo-index",
+  "version": "0.1.0",
+  "description": "Find first, then read only the matched lines: local repository index, read guard and MCP server.",
+  "author": {"name": "jsph9090"},
+  "repository": "https://github.com/jsph9090/agent-repo-index",
+  "license": "MIT",
+  "mcpServers": {
+    "repo-index": {
+      "command": "repo-index",
+      "args": ["mcp", "--root", "${CLAUDE_PROJECT_DIR}"]
+    }
+  }
+}
