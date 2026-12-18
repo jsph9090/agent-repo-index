@@ -66,6 +66,26 @@ def _parser() -> argparse.ArgumentParser:
     find_parser.add_argument("--budget-kb", type=float, help="pack whole code blocks into at most this many KB")
     find_parser.add_argument("--session", help="do not repeat what this session id already received")
     add("outline", "symbols / headings of a file with line ranges").add_argument("file")
+    find_parser.add_argument("--rerank", choices=("local", "jev"),
+                             help="decision backend that filters / reorders the files (jev is opt-in)")
+    # --- decision layer ---
+    p = add("outcome", "record a reviewer verdict on a worker's task")
+    p.add_argument("action", choices=("record",))
+    p.add_argument("--task", required=True, help="task id (stored hashed)")
+    p.add_argument("--agent", required=True)
+    p.add_argument("--model", required=True)
+    p.add_argument("--kind", required=True, help="domain/kind, e.g. backend/bugfix")
+    p.add_argument("--verdict", required=True, choices=("approve", "request_changes", "fail", "timeout"))
+    p.add_argument("--files-opened", type=int)
+    p.add_argument("--tokens", type=int)
+    p.add_argument("--goal", help="only its keywords are kept, and only with decision.store_goal_keywords")
+    p = add("choose-worker", "pick a worker for a task kind from recorded verdicts")
+    p.add_argument("--kind", required=True)
+    p.add_argument("--candidates", required=True, help="YAML file of agent / model / cost / use / avoid")
+    p.add_argument("--goal")
+    p.add_argument("--backend", choices=("local", "jev"), default="local")
+    p.add_argument("--explain", action="store_true")
+    p.add_argument("--json", action="store_true")
     # --- end context budget ---
     # --- install / uninstall ---
     p = add("install", "configure MCP server and fail-open hooks for AI coding clients")
@@ -123,7 +143,10 @@ def _run(args: argparse.Namespace) -> int:
     elif args.cmd == "find":
         query = " ".join(args.query)
         res = engine.find_context(root, query, goal=args.goal, budget_kb=args.budget_kb, session=args.session,
-                                  category=args.category, limit=args.limit, auto_refresh=not args.no_refresh)
+                                  category=args.category, limit=args.limit, auto_refresh=not args.no_refresh,
+                                  rerank=args.rerank)
+        for note in res["warnings"]:
+            print(f"repo-index: warning: {note}", file=sys.stderr)
         stats.record_find(root, query or args.goal or "", res["returned"], tool="cli")
         if args.json:
             out = {"engine": res["engine"], "hits": res["hits"]}
@@ -131,6 +154,24 @@ def _run(args: argparse.Namespace) -> int:
         else:
             print(res["text"])
         return 0 if res["hits"] else 1
+    elif args.cmd == "outcome":
+        from repo_index import workers
+
+        row = workers.record(root, task=args.task, agent=args.agent, model=args.model, kind=args.kind,
+                             verdict=args.verdict, files_opened=args.files_opened, tokens=args.tokens, goal=args.goal)
+        print(f"recorded {row['verdict']} for {row['agent']}/{row['model']} on {row['kind']} (task {row['task']})")
+    elif args.cmd == "choose-worker":
+        from repo_index import workers
+
+        res = workers.choose(root, kind=args.kind, candidates=Path(args.candidates), goal=args.goal,
+                             backend=args.backend)
+        if res["warning"]:
+            print(f"repo-index: warning: {res['warning']}", file=sys.stderr)
+        if args.json:
+            _dump(res)
+        else:
+            print(workers.format_choice(res, explain=args.explain))
+        return 0 if res["chosen"] else 1
     # --- context budget ---
     elif args.cmd == "outline":
         print(engine.outline(root, args.file))

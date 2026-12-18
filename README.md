@@ -1,7 +1,8 @@
 # agent-repo-index
 
 A local repository index for AI coding agents. It gives an agent lean, correct context: search first, get
-`path:line` anchors, read only those lines. No model calls, no network, no service to run. One Python CLI plus an
+`path:line` anchors, read only those lines. By default: no model calls, no network, no service to run (the one
+exception is the [opt-in decision backend](#decision-layer-opt-in)). One Python CLI plus an
 MCP server; the per-agent adapters are thin configuration files.
 
 **Why:** agents that open whole files fill their context with text they do not need, and guessing at file names
@@ -116,6 +117,84 @@ Recall@10, v0.1 to v0.2 (60 replayed commits per public repository; 18 fixed goa
 
 Commit subjects are short and the samples small, and the default weights were tuned on the listed repositories, so
 these numbers are not a clean held-out benchmark: read them as a direction, and measure your own repository.
+
+## Decision layer (opt-in)
+
+Two decisions can use more than the built-in ranking: which candidate files to hand over, and which worker (agent and
+model) gets a task. Nothing here runs unless you call it.
+
+### Backends
+
+- **`local`** (default): offline and deterministic. For rerank it is the current ranking; for worker selection it is
+  the scoring described below.
+- **`jev`**: the external [TypeSafe](https://api.typesafe.ai) System One API (`jev-latest`). It is used only when all
+  three hold: the call asks for it (`--rerank jev`, `--backend jev`, or the MCP parameter), the repository config has
+  `decision.jev_enabled: true`, and `TYPESAFE_API_KEY` is in the environment. One request, no retries,
+  `decision.jev_timeout_s` (5 s). On any failure you get the local result, a warning and a logged reason.
+
+**Privacy: what `jev` sends.**
+
+- Rerank: the goal (or the query when there is no goal), each candidate's path (at most 50) and up to 300 characters
+  of its matching snippets.
+- Worker selection: the task kind, the goal if you pass one, and for each eligible candidate its agent, model, cost
+  tier and `use` / `avoid` text. Outcome history and denylisted candidates are not sent.
+
+Text passes the credential and personal-data filter first, and a recognised live token stops the request. That filter
+is pattern-based: do not enable `jev` for content that must not leave the machine. A config file cannot change the
+endpoint, but it can set `jev_enabled`, so check `.repo-index.yaml` in a repository you did not write if your key is
+in the environment.
+
+### Context rerank
+
+```sh
+repo-index find --goal "fix parse_config in loader.py" --rerank jev --budget-kb 8
+```
+
+One yes/no question per candidate file, batched in one request. Files below `decision.jev_threshold` (0.5) are dropped
+and the rest ordered by probability, before packing. If none passes, the local ranking is shown.
+
+### Worker selection (experimental)
+
+```yaml
+# candidates.yaml
+candidates:
+  - {agent: claude, model: large-model, cost: high, use: cross-module refactors, avoid: typo fixes}
+  - {agent: claude, model: small-model, cost: low, use: small fixes and tests}
+```
+
+Optional per candidate: `kinds: [docs/*]` (only these kinds) and `prior: 0.6`. `cost` is `low`, `medium`, `high` or a
+number.
+
+```sh
+repo-index outcome record --task 123 --agent claude --model small-model --kind core/bugfix --verdict approve
+repo-index choose-worker --kind core/bugfix --candidates candidates.yaml --explain
+```
+
+- **Verdicts only:** `approve`, `request_changes`, `fail`, `timeout`, from a reviewer or coordinator. Do not record a
+  worker's own "done". Only `approve` counts as a success.
+- **Score:** mean of a Beta posterior per (model, kind): `prior_strength` (6) pseudo-observations at `prior_mean`
+  (0.5), plus verdicts that lose half their weight every `half_life_days` (30); minus `cost_weight` (0.1) times the
+  relative cost. Ties go to the cheaper candidate, then file order.
+- **Denylist:** `decision.denylist: [some-model*]` (model, agent or agent/model globs) is checked before any backend
+  sees the candidates and again on the final choice.
+- **`jev`** adds `jev_weight` x confidence to the candidate it picks.
+- **Similar tasks:** with `store_goal_keywords: true`, `outcome record --goal "..."` keeps up to 12 goal words, and
+  `choose-worker --goal` averages the posterior with one over the `knn_neighbors` most similar past tasks.
+- **MCP:** `choose_worker` (read-only; the candidates file must be inside the repository) and `record_outcome`.
+
+### Logs
+
+`.repo-index/outcomes.jsonl` holds a time, a hashed task id (short, so not a protection for guessable ids), agent,
+model, kind, verdict and optional counts. It holds no task text; goal keywords only if you turn
+`store_goal_keywords` on. `.repo-index/decisions.jsonl` holds backend, latency, error, fallback reason, chosen item and
+confidence (`REPO_INDEX_STATS=0` turns it off). Neither file is sent anywhere. `repo-index stats` shows calls,
+fallback rate, average latency and approve rate by model.
+
+### Evidence
+
+In one small internal evaluation (one repository, few tasks), model re-ranking gave a modest gain: fewer files at
+similar recall. Better retrieval mattered more than the ranker. Worker selection is experimental: no benefit to
+outcomes has been shown.
 
 ## Stats
 
@@ -260,6 +339,7 @@ Every key is optional. `repo-index init` writes the full default file with comme
 | `read_guard.enabled` / `max_whole_read_kb` | `true` / `16` | Block whole-file reads above this size |
 | `stats.enabled` / `max_kb` | `true` / `2048` | Local usage log and its size cap |
 | `stats.window_minutes` / `bytes_per_token` | `30` / `4` | Linking window; ratio for estimated tokens |
+| `decision.*` | off | [Decision layer](#decision-layer-opt-in): `jev_enabled`, `denylist`, scoring weights |
 
 `REPO_INDEX_READ_GUARD=0` turns the guard off for a session.
 
@@ -288,7 +368,7 @@ python -m unittest discover -s tests -v
 
 ## Roadmap
 
-- optional decision layer (context budget + worker selection) planned
+- measure whether the decision layer improves task outcomes (worker selection is experimental)
 
 ## License
 

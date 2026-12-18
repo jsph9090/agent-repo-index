@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Iterator
 
-from repo_index import __version__, fts_index, history, json_index, pack, rank, secrets, sources
+from repo_index import __version__, decide, fts_index, history, json_index, pack, rank, secrets, sources
 from repo_index.config import load_config
 from repo_index.util import DATA_DIR, data_dir, git, replace, temp_path
 
@@ -34,7 +34,7 @@ def git_head(root: Path) -> str:
 
 
 def config_hash(cfg: dict[str, Any]) -> str:
-    indexed = {k: v for k, v in cfg.items() if k not in ("rank", "priors", "stats")}  # not index-time
+    indexed = {k: v for k, v in cfg.items() if k not in ("rank", "priors", "stats", "decision")}  # not index-time
     raw = json.dumps(indexed, sort_keys=True, default=str) + f"|{fts_index.SCHEMA_VERSION}|{__version__}|{secrets.RULES_VERSION}"
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
 
@@ -306,29 +306,37 @@ def find(root: Path, query: str, *, category: str | None = None, limit: int = 8,
 
 def find_context(root: Path, query: str | None = None, *, goal: str | None = None, budget_kb: float | None = None,
                  session: str | None = None, category: str | None = None, limit: int | None = None,
-                 auto_refresh: bool = True) -> dict[str, Any]:
+                 auto_refresh: bool = True, rerank: str | None = None) -> dict[str, Any]:
     """`find` as an agent reads it: {engine, hits, text, returned}.
 
     With `budget_kb` the text is packed source blocks within that many KB, else the usual snippet listing.
     With `session` what was already sent becomes a one-line reference. `returned` is what the statistics count.
+    With `rerank` (local or jev) a decision backend filters / reorders the files first; see `repo_index.decide`.
     """
     goal = (goal or "").strip() or None
     query = (query or "").strip() or goal
     if not query:
         raise ValueError("a query or a goal is required")
     budget = None if budget_kb is None else int(pack.clamp_kb(budget_kb) * 1024)
-    name, hits = find(root, query, category=category, limit=limit or (pack.PACK_LIMIT if budget else 8),
-                      auto_refresh=auto_refresh, goal=goal)
+    wanted = max(1, min(int(limit or (pack.PACK_LIMIT if budget else 8)), 50))
+    pool = wanted
+    if rerank == "jev" and not decide.unavailable(decide.settings(load_config(root))):
+        pool = max(wanted, pack.PACK_LIMIT)  # something to filter from
+    name, hits = find(root, query, category=category, limit=pool, auto_refresh=auto_refresh, goal=goal)
+    warnings: list[str] = []
+    if rerank:
+        hits, note = decide.rerank(root, load_config(root), rerank, goal or query, hits, wanted)
+        warnings = [note] if note else []
     sent = pack.Session(root, session)
     if budget is None:
         pack.dedup_snippets(hits, sent)
-        return {"engine": name, "hits": hits, "text": format_hits(hits), "returned": hits}
+        return {"engine": name, "hits": hits, "text": format_hits(hits), "returned": hits, "warnings": warnings}
     text, included = pack.pack(
         root, load_config(root), hits, budget=budget, session=sent,
         tokens=fts_index.query_tokens(f"{query} {goal}" if goal and goal != query else query),
         idents=rank.goal_identifiers(goal or query),
     )
-    return {"engine": name, "hits": hits, "text": text, "returned": included}
+    return {"engine": name, "hits": hits, "text": text, "returned": included, "warnings": warnings}
 
 
 def outline(root: Path, file: str) -> str:

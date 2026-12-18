@@ -61,7 +61,8 @@ class CliTests(Base):
         replies = [json.loads(line) for line in res.stdout.splitlines()]
         self.assertEqual([r["id"] for r in replies], [1, 2, 3, 4, 5, 6, 7, None])
         self.assertEqual(replies[0]["result"]["protocolVersion"], "2025-06-18")
-        self.assertEqual({t["name"] for t in replies[1]["result"]["tools"]}, {"find", "outline", "status", "refresh", "stats"})
+        self.assertEqual({t["name"] for t in replies[1]["result"]["tools"]}, {"find", "outline", "status", "refresh", "stats",
+                                                                        "choose_worker", "record_outcome"})
         self.assertIn("ngựa vằn", replies[2]["result"]["content"][0]["text"])
         self.assertTrue(replies[5]["result"]["isError"])
         self.assertEqual(replies[6]["error"]["code"], -32601)

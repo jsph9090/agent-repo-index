@@ -367,6 +367,48 @@ def _summary(rows: list[tuple[dict[str, Any], dict[str, int]]], ratio: float) ->
     }
 
 
+def _decisions(root: Path, start: float) -> dict[str, Any] | None:
+    """Decision-layer calls from `decisions.jsonl` and approve rate by model from `outcomes.jsonl`."""
+    from repo_index import workers
+    from repo_index.decide import DECISIONS_REL
+
+    base = root / DECISIONS_REL
+    calls: list[dict[str, Any]] = []
+    for path in (base.with_name(base.name + ".1"), base):
+        try:
+            lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except OSError:
+            continue
+        for line in lines:
+            try:
+                ev = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(ev, dict) and isinstance(ev.get("t"), (int, float)) and ev["t"] >= start:
+                calls.append(ev)
+    models: dict[str, list[int]] = {}
+    for row in workers.load(root):
+        if row["t"] >= start:
+            count = models.setdefault(row["model"], [0, 0])
+            count[0] += 1
+            count[1] += row["verdict"] == "approve"
+    if not calls and not models:
+        return None
+    # a fallback rate is about calls that asked for an external backend
+    asked = [c for c in calls if c.get("requested") == "jev"]
+    fallbacks = sum(bool(c.get("fallback_reason")) for c in asked)
+    times = [c["latency_ms"] for c in calls if isinstance(c.get("latency_ms"), (int, float))]
+    return {
+        "calls": len(calls),
+        "jev_requested": len(asked),
+        "fallbacks": fallbacks,
+        "fallback_rate_pct": round(100 * fallbacks / len(asked), 1) if asked else None,
+        "avg_latency_ms": round(sum(times) / len(times), 1) if times else None,
+        "win_rate_by_model": {m: {"outcomes": n, "approved": a, "win_pct": round(100 * a / n, 1)}
+                              for m, (n, a) in sorted(models.items())},
+    }
+
+
 def report(root: Path, *, since: str = "all", by: str | None = None, now: float | None = None) -> dict[str, Any]:
     if by not in (None, "day", "agent", "tool"):
         raise ValueError(f"--by takes day, agent or tool, not {by!r}")
@@ -387,6 +429,9 @@ def report(root: Path, *, since: str = "all", by: str | None = None, now: float 
         "top_missed": [{"path": p, "count": n} for p, n in sorted(missed.items(), key=lambda x: (-x[1], x[0]))[:5]],
         "caveat": CAVEAT,
     }
+    decisions = _decisions(root, start)
+    if decisions:
+        res["decisions"] = decisions
     if by:
         groups: dict[str, list] = {}
         for ev, c in rows:
@@ -426,4 +471,13 @@ def format_report(res: dict[str, Any]) -> str:
             f"{_pct(g['miss_pct'])}" for key, g in res["groups"].items()
         )
     out.append(res["caveat"])
+    if res.get("decisions"):
+        d = res["decisions"]
+        out.append("Decisions")
+        out.append(f"  calls:           {d['calls']} ({d['jev_requested']} asked for jev)")
+        out.append(f"  fallback rate:   {_pct(d['fallback_rate_pct'])} ({d['fallbacks']}/{d['jev_requested']})")
+        latency = "n/a" if d["avg_latency_ms"] is None else f"{d['avg_latency_ms']:g} ms"
+        out.append(f"  avg latency:     {latency}")
+        out.extend(f"  win rate {m}: {_pct(v['win_pct'])} ({v['approved']}/{v['outcomes']})"
+                   for m, v in d["win_rate_by_model"].items())
     return "\n".join(out)

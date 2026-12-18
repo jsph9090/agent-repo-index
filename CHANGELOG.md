@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.4.0 - 2026-12-18
+
+- Opt-in decision layer with two backends: `local` (default, offline, deterministic) and `jev` (needs
+  `decision.jev_enabled` and `TYPESAFE_API_KEY`; no retries, falls back to local with a warning).
+- `find --rerank jev` (MCP `rerank`): filter and reorder candidate files before packing.
+- `outcome record` and `choose-worker` (MCP `record_outcome`, `choose_worker`): worker selection from reviewer
+  verdicts (decayed Beta posterior per model and kind, cost weight, optional similar-task scoring, denylist,
+  `--explain`). Experimental.
+- Decision log `.repo-index/decisions.jsonl`; `stats` gains a Decisions section.
+- `install` / `uninstall`: the first `.bak` is never overwritten (later backups are timestamped), and a write error
+  is reported for its client while the others continue.
+- `bench/README.md`: how to pass the goal to npm shims on Windows.
+
 ## v0.3.0 - 2026-12-18
 
 - `find --budget-kb N` (MCP `budget_kb`): whole syntactic blocks packed into a byte budget, signature outline when a

@@ -99,6 +99,20 @@ stats:
   max_kb: 2048              # log plus one rotated backup
   window_minutes: 30        # activity counts for a `find` made at most this long before
   bytes_per_token: 4        # for the estimated tokens avoided
+
+# Opt-in decision layer (context rerank, worker selection). See the README.
+decision:
+  jev_enabled: false        # true + TYPESAFE_API_KEY allows `--rerank jev` / `--backend jev` (sends text out)
+  jev_timeout_s: 5
+  jev_threshold: 0.5        # rerank: drop candidates below this probability
+  jev_weight: 0.3           # choose-worker: bonus = weight * confidence for the chosen candidate
+  denylist: []              # model, agent or agent/model globs that are never chosen
+  half_life_days: 30        # an outcome this old counts half
+  prior_strength: 6         # pseudo-observations behind the prior
+  prior_mean: 0.5
+  cost_weight: 0.1          # score penalty of the dearest candidate
+  store_goal_keywords: false  # keep up to 12 goal words with an outcome, for similar-task (KNN) scoring
+  knn_neighbors: 15
 """
 
 

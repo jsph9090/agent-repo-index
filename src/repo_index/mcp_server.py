@@ -1,4 +1,5 @@
-"""MCP stdio server (newline-delimited JSON-RPC 2.0) exposing `find`, `outline`, `status`, `refresh` and `stats`."""
+"""MCP stdio server (newline-delimited JSON-RPC 2.0) exposing `find`, `outline`, `status`, `refresh`, `stats`,
+`choose_worker` and `record_outcome`."""
 from __future__ import annotations
 
 import json
@@ -7,7 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any, BinaryIO
 
-from repo_index import __version__, engine, stats
+from repo_index import __version__, engine, stats, workers
 
 PROTOCOL_VERSIONS = ("2024-11-05", "2025-03-26", "2025-06-18")
 
@@ -26,6 +27,10 @@ TOOLS = [
                 "goal": {"type": "string", "description": "The task at hand: files and identifiers it names rank "
                                                           "higher. Enough on its own, without query"},
                 "budget_kb": {"type": "number", "minimum": 0.5, "maximum": 256},
+                "rerank": {"type": "string", "enum": ["local", "jev"],
+                           "description": "Filter / reorder files with a decision backend. jev is opt-in in the "
+                                          "repo config and sends the goal, paths and short snippets to an "
+                                          "external API"},
             },
         },
     },
@@ -59,6 +64,42 @@ TOOLS = [
             },
         },
     },
+    {
+        "name": "choose_worker",
+        "description": "Pick a worker (agent / model) for a task kind from recorded reviewer verdicts (read-only).",
+        "annotations": {"readOnlyHint": True},
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "kind": {"type": "string", "description": "domain/kind, e.g. backend/bugfix"},
+                "candidates": {"type": "string", "description": "Repository-relative YAML file of candidates"},
+                "goal": {"type": "string"},
+                "backend": {"type": "string", "enum": ["local", "jev"], "default": "local",
+                            "description": "jev is opt-in and sends the goal and candidate guidance to an external API"},
+                "explain": {"type": "boolean", "default": False},
+            },
+            "required": ["kind", "candidates"],
+        },
+    },
+    {
+        "name": "record_outcome",
+        "description": "Record the verdict of a reviewer or coordinator on a finished task. Never record a worker's "
+                       "report about its own work.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "task": {"type": "string", "description": "Task id (stored hashed)"},
+                "agent": {"type": "string"},
+                "model": {"type": "string"},
+                "kind": {"type": "string"},
+                "verdict": {"type": "string", "enum": ["approve", "request_changes", "fail", "timeout"]},
+                "files_opened": {"type": "integer", "minimum": 0},
+                "tokens": {"type": "integer", "minimum": 0},
+                "goal": {"type": "string", "description": "Kept as keywords only, and only if the repo opted in"},
+            },
+            "required": ["task", "agent", "model", "kind", "verdict"],
+        },
+    },
 ]
 
 
@@ -69,9 +110,23 @@ def _call(root: Path, name: str, args: dict[str, Any], agent: str = "", session:
             raise ValueError("`query` or `goal` (non-empty string) is required")
         budget = args.get("budget_kb")
         res = engine.find_context(root, query, goal=goal, budget_kb=budget, session=session,
-                                  category=args.get("category") or None, limit=args.get("limit") or None)
+                                  category=args.get("category") or None, limit=args.get("limit") or None,
+                                  rerank=args.get("rerank") or None)
         stats.record_find(root, query or goal, res["returned"], tool="mcp", agent=agent)
-        return res["text"]
+        return "\n".join([*(f"warning: {note}" for note in res["warnings"]), res["text"]])
+    if name == "choose_worker":
+        base = root.resolve()
+        path = (base / str(args.get("candidates") or "")).resolve()
+        if not path.is_relative_to(base) or not path.is_file():
+            raise ValueError("`candidates` must be a file inside the repository")
+        res = workers.choose(root, kind=args.get("kind"), candidates=path, goal=args.get("goal") or None,
+                             backend=args.get("backend") or "local")
+        text = workers.format_choice(res, explain=bool(args.get("explain")))
+        return f"warning: {res['warning']}\n{text}" if res["warning"] else text
+    if name == "record_outcome":
+        fields = ("task", "agent", "model", "kind", "verdict", "files_opened", "tokens", "goal")
+        row = workers.record(root, **{k: args.get(k) for k in fields})
+        return f"recorded {row['verdict']} for {row['agent']}/{row['model']} on {row['kind']} (task {row['task']})"
     if name == "outline":
         return engine.outline(root, str(args.get("file") or ""))
     if name == "stats":
