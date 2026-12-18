@@ -11,6 +11,7 @@
   `outline` also honours `exclude` and `exclude_terms` path rules.
 - Security: discovery no longer indexes files reached through a Windows junction or a linked directory that leads
   outside the repo or the external source.
+- Discovery indexes each real directory once, so link loops inside the root no longer multiply entries.
 - `eval/budget.py` measures recall within a budget. Against the v0.2 snippet listing at 4 KB: click 0.352 to 0.540,
   httpx 0.346 to 0.561, this repository 0.667 to 0.806.
 

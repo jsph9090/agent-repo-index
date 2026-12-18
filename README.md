@@ -248,8 +248,9 @@ Every key is optional. `repo-index init` writes the full default file with comme
   `--password value` without `=`. Names such as `pwd` or `token` also redact ordinary code
   (`pwd = os.getcwd()`, `token = next(tokens)`), so search can miss those lines.
 - **Links do not widen the index.** Symlinks, junctions and linked directories that resolve outside the repository
-  (or outside the external source that holds them) are skipped. `exclude` globs match the path a file was found
-  under, so a junction to an excluded folder inside the same root is not covered by them.
+  (or outside the external source that holds them) are skipped. A linked folder inside the root is indexed once, under its real
+  path when that is listed. `exclude` globs match the path a file was found under, so a junction to a folder that
+  discovery does not otherwise list is not covered by them.
 - The redaction applies to the index and search results only. It does not stop an agent from reading the file.
 - **The read guard is best-effort**, not a security boundary: other programs, scripts, aliases or unusual shell
   syntax can still print a whole file. It allows the call when anything goes wrong.

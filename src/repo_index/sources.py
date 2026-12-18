@@ -59,25 +59,34 @@ def _walk(base: Path) -> Iterator[tuple[str, str, os.stat_result]]:
     """(absolute path, path below base, stat) for every regular file.
 
     Symlinks are not followed. Other reparse points (Windows junctions) are followed only while they stay in `base`.
+    Each real directory is walked once, under its own path when it has one, so link loops end.
     """
     real_base = base.resolve()
 
-    def check(e: os.DirEntry) -> None:
+    def check(e: os.DirEntry) -> str | None:
+        """Real path of a reparse point, None for a plain entry; raises when it leads outside."""
         attrs = getattr(e.stat(follow_symlinks=False), "st_file_attributes", 0)
         if attrs & stat.FILE_ATTRIBUTE_REPARSE_POINT:
-            resolve_inside(real_base, e.path)
+            return str(resolve_inside(real_base, e.path)[0])
+        return None
 
-    stack = [(str(base), "")]
-    while stack:
-        top, prefix = stack.pop()
+    stack = [(str(base), "", str(real_base))]  # (path, prefix, real path)
+    linked: list[tuple[str, str, str]] = []  # taken only when no plain directory is left
+    seen: set[str] = set()
+    while stack or linked:
+        top, prefix, real = (stack or linked).pop()
+        if os.path.normcase(real) in seen:
+            continue
+        seen.add(os.path.normcase(real))
         try:
             with os.scandir(top) as it:
                 for e in it:
                     try:
                         if e.is_dir(follow_symlinks=False):
                             if e.name not in _PRUNE_DIRS:
-                                check(e)
-                                stack.append((e.path, f"{prefix}{e.name}/"))
+                                target = check(e)
+                                item = (e.path, f"{prefix}{e.name}/", target or os.path.join(real, e.name))
+                                (linked if target else stack).append(item)
                         elif e.is_file(follow_symlinks=False):
                             check(e)
                             yield e.path, prefix + e.name, e.stat()
@@ -92,29 +101,40 @@ def _git_files(root: Path) -> list[tuple[str, str, os.stat_result]] | None:
     out = git(root, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
     if out is None:
         return None
-    files = []
+    direct: list[tuple[str, str, os.stat_result]] = []
+    linked: list[tuple[str, str, os.stat_result, str]] = []  # (..., real file path)
     real_root = root.resolve()
-    inside: dict[str, bool] = {}  # per directory: git lists files below junctions and linked directories
+    real_dirs: dict[str, str | None] = {}  # git lists files below junctions and linked directories, loops included
     for rel in dict.fromkeys(out.split("\0")):
         if not rel or pruned(rel):
             continue
         full = os.path.join(str(root), rel)
         parent = os.path.dirname(full)
-        if parent not in inside:
+        if parent not in real_dirs:
             try:
-                resolve_inside(real_root, parent)
-                inside[parent] = True
+                real_dirs[parent] = str(resolve_inside(real_root, parent)[0])
             except OSError:
-                inside[parent] = False
-        if not inside[parent]:
+                real_dirs[parent] = None
+        real = real_dirs[parent]
+        if real is None:
             continue
         try:
             st = os.lstat(full)
         except OSError:
             continue
-        if stat.S_ISREG(st.st_mode):
-            files.append((full, rel, st))
-    return files
+        if not stat.S_ISREG(st.st_mode):
+            continue
+        own = os.path.normpath(os.path.join(str(real_root), os.path.dirname(rel)))
+        if os.path.normcase(real) == os.path.normcase(own):
+            direct.append((full, rel, st))
+        else:
+            linked.append((full, rel, st, os.path.join(real, os.path.basename(rel))))
+    seen = {os.path.normcase(os.path.join(str(real_root), os.path.normpath(rel))) for _, rel, _ in direct}
+    for full, rel, st, real in sorted(linked, key=lambda f: (f[1].count("/"), f[1])):
+        if os.path.normcase(real) not in seen:
+            seen.add(os.path.normcase(real))
+            direct.append((full, rel, st))
+    return direct
 
 
 def _matches(value: str, patterns: list[str]) -> bool:

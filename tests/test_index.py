@@ -113,8 +113,21 @@ class LinkContainmentTests(Base):
         link_dir(self.ext / "alias", self.ext / "own")
         rels = self.assert_contained()
         self.assertTrue(engine.find(self.root, "giraffeinside")[1])
-        if os.name == "nt":  # junctions are walked; POSIX symlinks never were, their targets are indexed
-            self.assertTrue({"alias/inner.md", "external/ext/alias/kept.md"} <= rels, rels)
+        self.assertFalse([r for r in rels if "alias" in r])  # indexed once, under the real path
+
+    def test_a_link_loop_is_walked_once(self):
+        link_dir(self.root / "real" / "loop", self.root / "real")
+
+        def check():
+            rels = self.assert_contained()
+            self.assertEqual([r for r in rels if r.endswith("inner.md")], ["real/inner.md"])
+
+        check()  # directory walk
+        try:
+            subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        except (OSError, subprocess.CalledProcessError):
+            return
+        check()  # git file listing
 
     def test_file_symlinks_leaving_the_root_are_skipped(self):
         try:
