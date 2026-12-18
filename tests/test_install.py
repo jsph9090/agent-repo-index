@@ -387,7 +387,8 @@ class InstallTests(unittest.TestCase):
         install.install(self.project, client="claude", scope="user", home=self.home)
         pre_uninstall = claude_user.read_text(encoding="utf-8")
         install.uninstall(self.project, client="claude", scope="user", home=self.home)
-        self.assertEqual(claude_user.with_name(".claude.json.bak").read_text(encoding="utf-8"), pre_uninstall)
+        self.assertEqual(max(claude_user.parent.glob(".claude.json.bak*"), key=lambda p: len(p.name)).read_text(encoding="utf-8"),
+                         pre_uninstall)
 
         cursor_cfg = self.project / ".cursor" / "mcp.json"
         install.install(self.project, client="cursor", scope="project", home=self.home)
@@ -440,6 +441,32 @@ class InstallTests(unittest.TestCase):
         out_txt = install.format_result(res)
         self.assertIn("error [gemini]", out_txt)
         self.assertIn("error [claude]", out_txt)
+
+    def test_first_backup_is_never_overwritten(self):
+        cfg = self.project / ".cursor" / "mcp.json"
+        cfg.parent.mkdir(exist_ok=True)
+        cfg.write_text('{"mcpServers": {}}', encoding="utf-8")
+        install.install(self.project, client="cursor", home=self.home)
+        install.uninstall(self.project, client="cursor", home=self.home)
+        self.assertEqual(cfg.with_name("mcp.json.bak").read_text(encoding="utf-8"), '{"mcpServers": {}}')
+        self.assertEqual(len(list(cfg.parent.glob("mcp.json.bak.*"))), 1)
+
+    def test_write_error_is_reported_and_other_clients_continue(self):
+        real = install._apply_change
+
+        def flaky(path, *args, **kwargs):
+            if ".cursor" in path.as_posix():
+                raise PermissionError("read-only")
+            return real(path, *args, **kwargs)
+
+        with mock.patch.object(install, "_apply_change", flaky):
+            (self.project / ".cursor").mkdir()
+            (self.project / ".gemini").mkdir()
+            with mock.patch.object(install, "detect_clients", return_value=["cursor", "gemini"]):
+                res = install.install(self.project, home=self.home)
+        self.assertEqual([e["client"] for e in res["errors"]], ["cursor"])
+        self.assertEqual(res["clients"], ["gemini"])
+        self.assertTrue(any(c["client"] == "gemini" for c in res["changes"]))
 
     def test_antigravity_no_hooks_still_installs_rule(self):
         base = self.project / ".agents"

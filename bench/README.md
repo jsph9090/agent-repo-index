@@ -55,6 +55,9 @@ python bench/run.py tasks.yaml \
 ### Template placeholders
 
 - `{goal}` / `{prompt}`: substituted as a single argument (if omitted from `--agent-cmd`, the goal is sent on stdin).
+- On Windows, when the agent is an npm `.cmd` / `.bat` shim, the token holding `{goal}` is left out of the command
+  line and the goal is sent on stdin. A flag before it stays, which is right for `claude -p` (a switch) but wrong for
+  a flag that takes a value: for Gemini use the stdin form, `--agent-cmd 'gemini --output-format json'`.
 - `{repo}` / `{workdir}`: path to the isolated temp workspace for that run.
 - `{mode}`: `"on"` or `"off"`.
 

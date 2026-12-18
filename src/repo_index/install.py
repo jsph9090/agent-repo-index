@@ -7,6 +7,7 @@ import json
 import os
 import re
 import shutil
+import time
 from pathlib import Path
 from typing import Any
 
@@ -770,6 +771,17 @@ def _remove_toml(old_text: str | None) -> str | None:
     return result if result else None
 
 
+def _backup(path: Path) -> Path:
+    """Copy `path` aside. The first `.bak` (the file as it was before we touched it) is never overwritten."""
+    data = path.read_bytes()
+    backup = path.with_name(path.name + ".bak")
+    if backup.exists() and backup.read_bytes() != data:
+        backup = path.with_name(f"{path.name}.bak.{time.strftime('%Y%m%d-%H%M%S')}.{time.time_ns() % 10**9:09d}")
+    if not backup.exists():
+        backup.write_bytes(data)
+    return backup
+
+
 def _apply_change(path: Path, old_text: str | None, new_text: str | None, *, dry_run: bool,
                   backup_on_modify: bool, root: Path) -> dict[str, Any] | None:
     if old_text == new_text:
@@ -790,8 +802,7 @@ def _apply_change(path: Path, old_text: str | None, new_text: str | None, *, dry
     backup_path: Path | None = None
     if not dry_run:
         if old_text is not None and backup_on_modify and path.is_file():
-            backup_path = path.with_name(path.name + ".bak")
-            backup_path.write_bytes(path.read_bytes())
+            backup_path = _backup(path)
         if new_text is None:
             if path.is_file():
                 path.unlink()
@@ -1066,17 +1077,21 @@ def install(root: Path, *, client: str = "auto", scope: str = "project", no_hook
             errors.append({"client": target, "error": str(exc)})
             continue
         planned.append((target, client_plans))
-        succeeded_clients.append(target)
 
     changes: list[dict[str, Any]] = []
     unchanged: list[str] = []
     for target, client_plans in planned:
-        for path, old_text, new_text in client_plans:
-            applied = _apply_change(path, old_text, new_text, dry_run=dry_run, backup_on_modify=True, root=root)
-            if applied is None:
-                unchanged.append(path.as_posix())
-            else:
-                changes.append({"client": target, **applied})
+        try:
+            for path, old_text, new_text in client_plans:
+                applied = _apply_change(path, old_text, new_text, dry_run=dry_run, backup_on_modify=True, root=root)
+                if applied is None:
+                    unchanged.append(path.as_posix())
+                else:
+                    changes.append({"client": target, **applied})
+        except OSError as exc:  # one unwritable file must not stop the other clients
+            errors.append({"client": target, "error": str(exc)})
+            continue
+        succeeded_clients.append(target)
     return {"action": "install", "scope": scope, "dry_run": dry_run, "clients": succeeded_clients,
             "changes": changes, "unchanged": unchanged, "errors": errors, "notes": notes}
 
@@ -1165,12 +1180,15 @@ def uninstall(root: Path, *, client: str = "auto", scope: str = "project", dry_r
     changes: list[dict[str, Any]] = []
     touched_clients: list[str] = []
     for target, client_plans in planned:
-        for path, old_text, new_text in client_plans:
-            applied = _apply_change(path, old_text, new_text, dry_run=dry_run, backup_on_modify=True, root=root)
-            if applied is not None:
-                if target not in touched_clients:
-                    touched_clients.append(target)
-                changes.append({"client": target, **applied})
+        try:
+            for path, old_text, new_text in client_plans:
+                applied = _apply_change(path, old_text, new_text, dry_run=dry_run, backup_on_modify=True, root=root)
+                if applied is not None:
+                    if target not in touched_clients:
+                        touched_clients.append(target)
+                    changes.append({"client": target, **applied})
+        except OSError as exc:
+            errors.append({"client": target, "error": str(exc)})
     return {"action": "uninstall", "scope": scope, "dry_run": dry_run, "clients": touched_clients,
             "changes": changes, "errors": errors, "notes": notes}
 
