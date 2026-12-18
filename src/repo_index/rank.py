@@ -34,6 +34,57 @@ _EXT_FAMILY = {e: "js" for e in (".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs")}
 _SEEDS = 5
 
 
+_PATHISH_RE = re.compile(r"[A-Za-z0-9_./\\-]*[A-Za-z0-9_]\.[A-Za-z0-9]{1,8}\b")
+_TICKED_RE = re.compile(r"`([A-Za-z_]\w{2,})(?:\(\))?`")
+
+
+def goal_identifiers(goal: str) -> list[str]:
+    """Code identifiers a task goal names: snake_case, camelCase, or anything in backticks (lower-cased)."""
+    out = [m.lower() for m in _TICKED_RE.findall(goal)]
+    for word in _WORD_RE.findall(_PATHISH_RE.sub(" ", goal)):
+        if len(word) >= 4 and ("_" in word.strip("_") or re.search(r"[a-z0-9][A-Z]|[A-Z]{2}[a-z]", word)):
+            out.append(word.lower())
+    return list(dict.fromkeys(out))[:12]
+
+
+def mentioned_files(goal: str, paths: Iterable[str]) -> dict[str, float]:
+    """path -> boost: 3 when the goal names the file (path or name with extension), 1.5 when it names its stem
+    (also written as two words: `mcp server` ~ mcp_server)."""
+    text = goal.replace("\\", "/").lower()
+    named = {m.strip("./") for m in _PATHISH_RE.findall(text)}
+    words = [w.lower() for w in _WORD_RE.findall(_PATHISH_RE.sub(" ", goal))]
+    stems = set(words) | {f"{a}_{b}" for a, b in zip(words, words[1:])}
+    out: dict[str, float] = {}
+    for path in paths:
+        low = path.lower()
+        name = low.rsplit("/", 1)[-1]
+        stem = name.rsplit(".", 1)[0]
+        if any(low.strip("./") == n or ("/" in n and low.endswith("/" + n)) or name == n for n in named):
+            out[path] = 3.0
+        elif len(stem) >= 4 and stem not in _GENERIC_STEMS and stem in stems:
+            out[path] = 1.5
+    return out
+
+
+def personalize(scores: dict[str, float], files: dict[str, float], idents: dict[str, tuple[set[str], set[str]]],
+                ) -> tuple[dict[str, float], dict[str, list[str]]]:
+    """Aider-style goal boost. `files` from `mentioned_files`; `idents` = name -> (defining, referencing) paths."""
+    out = dict(scores)
+    why: dict[str, list[str]] = {}
+    top = max(scores.values(), default=1.0)
+    for defining, referencing in idents.values():
+        boost = 2.0 if len(defining) <= 5 else 1.2  # a widely defined name says little
+        for path in defining | referencing:
+            if path in out:
+                out[path] *= boost if path in defining else 1.3
+                why.setdefault(path, []).append("goal")
+    for path, boost in files.items():
+        floor = top * (0.9 if boost >= 3 else 0.3)
+        out[path] = max(out.get(path, 0.0) * boost, floor)
+        why.setdefault(path, []).append("goal")
+    return out, {p: ["goal"] for p in why}
+
+
 def split_identifier(name: str) -> list[str]:
     """parseConfig / parse_config / HTTPServer -> lower-case words."""
     return [p.lower() for p in _PART_RE.findall(name)]

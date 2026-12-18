@@ -346,7 +346,8 @@ def deny_message(path: Path, size: int, limit_kb: float, cwd: str | None, via: s
     disp = _rel_display(path, cwd)
     return (
         f"[read guard] {via} of `{disp}` ({size / 1024:.1f}KB) exceeds the {limit_kb:g}KB whole-file limit. "
-        f"Do this instead: run `repo-index find '{_terms_for(path)}'` (or the `find` MCP tool, with your own terms) "
+        f"Do this instead: run `repo-index outline {disp}` (or the `outline` MCP tool) for its symbols with line "
+        f"ranges, or `repo-index find '{_terms_for(path)}'` (or the `find` MCP tool, with your own terms) "
         f"to get file:line anchors, then read `{disp}` with offset/limit (e.g. offset=<line> limit=120) "
         f"or a ranged command (`sed -n '1,120p'`, `head -n 120`, `Get-Content -TotalCount 120`). "
         f"Set {READ_GUARD_ENV}=0 to disable for a human session."

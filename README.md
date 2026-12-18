@@ -35,6 +35,43 @@ The index lives in `.repo-index/`, which ignores itself in git. `find` refreshes
 Other commands: `refresh [--quiet] [--if-built]`, `eval [cases.yaml]` (recall, precision and MRR), `mcp`,
 `read-guard --format claude|generic|antigravity|exit-code`, `observe`, `stats` (see [Stats](#stats)). All accept `--root`; `REPO_INDEX_ROOT` does the same.
 
+## Context budget
+
+Snippets tell an agent where to look; a budget tells the index how much to hand over.
+
+```sh
+repo-index find parse config --budget-kb 8                      # whole code blocks, at most 8 KB
+repo-index find --goal "fix parse_config in loader.py" --budget-kb 8
+repo-index find parse config --budget-kb 8 --session task-42    # do not repeat what task-42 already got
+repo-index outline src/loader.py                                # symbols / headings with line ranges
+```
+
+- **`--budget-kb N`** packs the ranked files into N KB (0.5 to 256): functions, methods, class headers and document
+  sections are kept whole, one block per file first, then more matching blocks, then neighbouring blocks. A file
+  whose block does not fit is listed as a signature outline. The output ends with the ranges that were cut.
+- **`--goal`** describes the task: files it names (by path, name or stem) and identifiers it spells (`snake_case`,
+  `camelCase`, backticked) rank higher. It can replace the query.
+- **`--session ID`** replaces a block already returned to that id with a one-line `path:start-end` reference. A block
+  whose content or line numbers changed is sent again. The MCP server does this per connection without being asked,
+  so after a context reset read the referenced range, or reconnect. State is in `.repo-index/sessions/`: hashes, paths
+  and line numbers only, dropped after 6 idle hours, at most 50 sessions of 2000 blocks each.
+- **MCP:** `find` takes `goal` and `budget_kb`; the `outline` tool takes `file`. The read guard suggests `outline`.
+
+Packed text is read from the files through the same secret filter as the index.
+
+Share of the expected files whose content is in the output (history replay, 60 commits per repository; 18 fixed goals
+on this one), against the plain snippet listing of v0.2 cut at the same size:
+
+| corpus | 4 KB | 8 KB | 16 KB |
+| --- | --- | --- | --- |
+| this repository `e52cfe9` | 0.667 to 0.806 | 0.833 to 0.889 | 0.861 to 0.917 |
+| pallets/click `656c391` | 0.352 to 0.540 | 0.509 to 0.615 | 0.575 to 0.623 |
+| encode/httpx `e347fb5` | 0.346 to 0.561 | 0.521 to 0.662 | 0.577 to 0.671 |
+
+Packed output uses the whole budget (about 16 KB at 16 KB); the snippet listing stops at its 8 files (8.6 to 10.7 KB
+on average), and packing looks at 12, so part of the gain at 16 KB is simply more text and more files. Goal boosts
+changed recall by -0.010 to +0.032 against packing without them. Reproduce with `python eval/budget.py <repo>`.
+
 ## Ranking
 
 `find` fuses two full-text rankings, then applies rules that need no model:

@@ -18,7 +18,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Iterator
 
-from repo_index import __version__, fts_index, history, json_index, secrets, sources
+from repo_index import __version__, fts_index, history, json_index, pack, rank, secrets, sources
 from repo_index.config import load_config
 from repo_index.util import DATA_DIR, data_dir, git, replace, temp_path
 
@@ -264,11 +264,13 @@ def refresh(root: Path, *, full: bool = False, wait: float = 30.0) -> dict[str, 
 
 
 def find(root: Path, query: str, *, category: str | None = None, limit: int = 8,
-         auto_refresh: bool = True, overrides: dict[str, Any] | None = None) -> tuple[str, list[dict[str, Any]]]:
+         auto_refresh: bool = True, overrides: dict[str, Any] | None = None,
+         goal: str | None = None) -> tuple[str, list[dict[str, Any]]]:
     """('fts5', hits), or ('json', hits) when FTS5 or its DB is unavailable.
 
     A hit whose file no longer matches the indexed state has `stale: True`. `overrides` replaces keys of the
     `rank` / `priors` config sections (used by evaluations).
+    `goal` (the task at hand) boosts the files and identifiers it names.
     """
     limit = max(1, min(int(limit), 50))
     if auto_refresh or not is_built(root):
@@ -291,11 +293,46 @@ def find(root: Path, query: str, *, category: str | None = None, limit: int = 8,
                 rrf_k=int(search.get("rrf_k", 60)), snippet_bytes=int(search.get("snippet_bytes", 800)),
                 recency_categories=frozenset(str(s.get("category")) for s in rows if s.get("recency")),
                 family_categories=frozenset(str(s.get("category")) for s in rows if s.get("family")),
-                rerank=cfg.get("rank"), priors=priors, commits=commits,
+                rerank=cfg.get("rank"), priors=priors, commits=commits, goal=goal,
             ))
         except (FileNotFoundError, sqlite3.Error):
             pass
-    return "json", _flag_stale(root, cfg, json_index.find_files(root, query, category=category, limit=limit))
+    hits = json_index.find_files(root, query, category=category, limit=limit)
+    if goal:
+        named = rank.mentioned_files(goal, [h["path"] for h in hits])
+        hits.sort(key=lambda h: -named.get(h["path"], 0.0))
+    return "json", _flag_stale(root, cfg, hits)
+
+
+def find_context(root: Path, query: str | None = None, *, goal: str | None = None, budget_kb: float | None = None,
+                 session: str | None = None, category: str | None = None, limit: int | None = None,
+                 auto_refresh: bool = True) -> dict[str, Any]:
+    """`find` as an agent reads it: {engine, hits, text, returned}.
+
+    With `budget_kb` the text is packed source blocks within that many KB, else the usual snippet listing.
+    With `session` what was already sent becomes a one-line reference. `returned` is what the statistics count.
+    """
+    goal = (goal or "").strip() or None
+    query = (query or "").strip() or goal
+    if not query:
+        raise ValueError("a query or a goal is required")
+    budget = None if budget_kb is None else int(pack.clamp_kb(budget_kb) * 1024)
+    name, hits = find(root, query, category=category, limit=limit or (pack.PACK_LIMIT if budget else 8),
+                      auto_refresh=auto_refresh, goal=goal)
+    sent = pack.Session(root, session)
+    if budget is None:
+        pack.dedup_snippets(hits, sent)
+        return {"engine": name, "hits": hits, "text": format_hits(hits), "returned": hits}
+    text, included = pack.pack(
+        root, load_config(root), hits, budget=budget, session=sent,
+        tokens=fts_index.query_tokens(f"{query} {goal}" if goal and goal != query else query),
+        idents=rank.goal_identifiers(goal or query),
+    )
+    return {"engine": name, "hits": hits, "text": text, "returned": included}
+
+
+def outline(root: Path, file: str) -> str:
+    return pack.outline(root, load_config(root), file)
 
 
 def _flag_stale(root: Path, cfg: dict[str, Any], hits: list[dict[str, Any]]) -> list[dict[str, Any]]:

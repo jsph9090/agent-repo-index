@@ -357,10 +357,11 @@ def find(
     rerank: dict[str, Any] | None = None,
     priors: dict[str, Any] | None = None,
     commits: list[list[Any]] | None = None,
+    goal: str | None = None,
 ) -> list[dict[str, Any]]:
-    """File hits {score, path, category, lines, title, matched_sections, snippets[{line, loc, text}], why}.
+    """File hits {score, path, category, lines, title, matched_sections, snippets[{line, loc, text}], spans, why}.
 
-    `rerank` / `priors` are the config sections of the same names (None or {} = plain RRF ranking).
+    `goal` boosts the files and identifiers it names. `rerank` / `priors` are the config sections of the same names (None or {} = plain RRF ranking).
 
     Raises FileNotFoundError when the DB is missing, sqlite3.Error when it is unusable.
     """
@@ -382,6 +383,9 @@ def find(
         variants = rank.query_variants(query, tokens) if rerank.get("identifier_variants") else []
         if variants:
             rankings.append(_ranked(con, "fts_trigram", _match_expr(variants, 3), depth, category))
+        idents = rank.goal_identifiers(goal) if goal else []
+        if idents:
+            rankings.append(_ranked(con, "fts_trigram", _match_expr(idents, 3), depth, category))
         scores = rrf(rankings, k)
         # files named after the query are candidates even when long noisy files fill the BM25 pool
         files = {r[0]: r for r in con.execute("SELECT path, category, lines, title, weight FROM files")}
@@ -402,13 +406,13 @@ def find(
             q = f"SELECT id, path, heading, start_line, end_line, content FROM chunks WHERE id IN ({','.join('?' * len(part))})"
             for r in con.execute(q, part):
                 rows[r[0]] = r
-        by_file: dict[str, list[tuple[float, str, int, str]]] = {}
+        by_file: dict[str, list[tuple[float, str, int, str, int]]] = {}
         for rid in sorted(ids, key=lambda x: -scores[x]):
             r = rows.get(rid)
             if r:
-                by_file.setdefault(r[1], []).append((scores[rid], r[2], r[3], r[5]))
+                by_file.setdefault(r[1], []).append((scores[rid], r[2], r[3], r[5], r[4]))
         stems = [_stem(t) for t in tokens]
-        idents = _identifiers(tokens)
+        exact = _identifiers(tokens)
         today = dt.date.today()
         file_scores: dict[str, float] = {}
         for path, chunks in by_file.items():
@@ -423,7 +427,7 @@ def find(
             in_path = sum(s in path_f for s in stems) / len(stems)
             in_title = sum(s in title_f for s in stems) / len(stems)
             score = base * (0.3 + coverage) ** 2 * (1 + 1.2 * in_path + 0.6 * in_title) * float(meta[4] or 1.0)
-            for rx in idents:
+            for rx in exact:
                 if any(rx.search(fold(c[1])) for c in chunks[:5]) or rx.search(path_f):
                     score *= 2.5
                 elif rx.search(text_f):
@@ -433,6 +437,22 @@ def find(
             file_scores[path] = score * reranker.factor(path, [c[3] for c in chunks])
         allowed = [p for p, r in files.items() if not category or r[1] == category]
         file_scores, why = rank.apply_priors(file_scores, allowed, commits or [], priors)
+        if goal:
+            usage: dict[str, tuple[set[str], set[str]]] = {}
+            for name in idents:
+                rx = re.compile(rf"(?<![a-z0-9_]){re.escape(name)}(?![a-z0-9_])")
+                defining: set[str] = set()
+                referencing: set[str] = set()
+                for path, chunks in by_file.items():
+                    for c in chunks:
+                        if any(n.lower() == name for n in rank._DEF_RE.findall(c[3])):
+                            defining.add(path)
+                        elif rx.search(fold(c[3])):
+                            referencing.add(path)
+                usage[name] = (defining, referencing - defining)
+            file_scores, goal_why = rank.personalize(file_scores, rank.mentioned_files(goal, allowed), usage)
+            for path, reasons in goal_why.items():
+                why[path] = why.get(path, []) + reasons
         ranked = sorted(((s, p) for p, s in file_scores.items()), key=lambda t: (-t[0], t[1]))
         out: list[dict[str, Any]] = []
         families: dict[str, int] = {}
@@ -445,10 +465,10 @@ def find(
             sections: list[dict[str, Any]] = []
             snippets: list[dict[str, Any]] = []
             matched = by_file.get(path) or [  # surfaced by a prior only: show how the file starts
-                (0.0, r[0], r[1], r[2]) for r in con.execute(
-                    "SELECT heading, start_line, content FROM chunks WHERE path=? ORDER BY id LIMIT 1", (path,))
+                (0.0, r[0], r[1], r[2], r[3]) for r in con.execute(
+                    "SELECT heading, start_line, content, end_line FROM chunks WHERE path=? ORDER BY id LIMIT 1", (path,))
             ]
-            for _, heading, start, content in matched[:snippets_per_file]:
+            for _, heading, start, content, _end in matched[:snippets_per_file]:
                 line, text = make_snippet(content, start, tokens, snip_bytes)
                 if heading and heading not in {sec["text"] for sec in sections}:
                     sections.append({"line": start, "text": heading})
@@ -462,6 +482,7 @@ def find(
                     "title": title,
                     "matched_sections": sections,
                     "snippets": snippets,
+                    "spans": [(m[2], m[4]) for m in by_file.get(path, [])[:5]],
                     "why": why.get(path, []),
                 }
             )

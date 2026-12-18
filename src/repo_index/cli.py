@@ -39,9 +39,9 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--quiet", action="store_true")
     p.add_argument("--if-built", action="store_true", help="do nothing when there is no index yet")
     p = add("find", "search")
-    p.add_argument("query", nargs="+")
+    p.add_argument("query", nargs="*")
     p.add_argument("--category")
-    p.add_argument("--limit", type=int, default=8)
+    p.add_argument("--limit", type=int, help="files (default 8; 12 with --budget-kb)")
     p.add_argument("--json", action="store_true")
     p.add_argument("--no-refresh", action="store_true")
     add("status", "index freshness").add_argument("--json", action="store_true")
@@ -59,6 +59,14 @@ def _parser() -> argparse.ArgumentParser:
     p.add_argument("--by", choices=("day", "agent", "tool"))
     p.add_argument("--json", action="store_true")
     add("mcp", "MCP stdio server")
+
+    # --- context budget: extra `find` options and `outline` ---
+    find_parser = sub.choices["find"]
+    find_parser.add_argument("--goal", help="task at hand: boost the files / identifiers it names (query optional)")
+    find_parser.add_argument("--budget-kb", type=float, help="pack whole code blocks into at most this many KB")
+    find_parser.add_argument("--session", help="do not repeat what this session id already received")
+    add("outline", "symbols / headings of a file with line ranges").add_argument("file")
+    # --- end context budget ---
     return ap
 
 
@@ -99,14 +107,20 @@ def _run(args: argparse.Namespace) -> int:
             _dump(res)
         return 1 if res["status"] == "busy" and args.cmd == "build" else 0
     elif args.cmd == "find":
-        name, hits = engine.find(root, " ".join(args.query), category=args.category, limit=args.limit,
-                                 auto_refresh=not args.no_refresh)
-        stats.record_find(root, " ".join(args.query), hits, tool="cli")
+        query = " ".join(args.query)
+        res = engine.find_context(root, query, goal=args.goal, budget_kb=args.budget_kb, session=args.session,
+                                  category=args.category, limit=args.limit, auto_refresh=not args.no_refresh)
+        stats.record_find(root, query or args.goal or "", res["returned"], tool="cli")
         if args.json:
-            _dump({"engine": name, "hits": hits})
+            out = {"engine": res["engine"], "hits": res["hits"]}
+            _dump(out if args.budget_kb is None else {**out, "text": res["text"]})
         else:
-            print(engine.format_hits(hits))
-        return 0 if hits else 1
+            print(res["text"])
+        return 0 if res["hits"] else 1
+    # --- context budget ---
+    elif args.cmd == "outline":
+        print(engine.outline(root, args.file))
+    # --- end context budget ---
     elif args.cmd == "stats":
         res = stats.report(root, since=args.since, by=args.by)
         if args.json:

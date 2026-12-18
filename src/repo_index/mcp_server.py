@@ -1,8 +1,9 @@
-"""MCP stdio server (newline-delimited JSON-RPC 2.0) exposing `find`, `status`, `refresh` and `stats`."""
+"""MCP stdio server (newline-delimited JSON-RPC 2.0) exposing `find`, `outline`, `status`, `refresh` and `stats`."""
 from __future__ import annotations
 
 import json
 import sys
+import uuid
 from pathlib import Path
 from typing import Any, BinaryIO
 
@@ -14,15 +15,27 @@ TOOLS = [
     {
         "name": "find",
         "description": "Search the repository index. Returns file:line snippets; read those line ranges instead "
-                       "of whole files.",
+                       "of whole files. With budget_kb, returns whole code blocks packed into that size. Blocks "
+                       "already returned on this connection are referenced, not repeated.",
         "inputSchema": {
             "type": "object",
             "properties": {
                 "query": {"type": "string", "description": "Keywords or identifiers"},
                 "category": {"type": "string", "description": "Only this source category (see status)"},
-                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 8},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50},
+                "goal": {"type": "string", "description": "The task at hand: files and identifiers it names rank "
+                                                          "higher. Enough on its own, without query"},
+                "budget_kb": {"type": "number", "minimum": 0.5, "maximum": 256},
             },
-            "required": ["query"],
+        },
+    },
+    {
+        "name": "outline",
+        "description": "Symbols / headings of one file with line ranges, to choose what to read.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {"file": {"type": "string", "description": "Repository-relative path"}},
+            "required": ["file"],
         },
     },
     {
@@ -49,14 +62,18 @@ TOOLS = [
 ]
 
 
-def _call(root: Path, name: str, args: dict[str, Any], agent: str = "") -> str:
+def _call(root: Path, name: str, args: dict[str, Any], agent: str = "", session: str = "") -> str:
     if name == "find":
-        query = args.get("query")
-        if not isinstance(query, str) or not query.strip():
-            raise ValueError("`query` (non-empty string) is required")
-        _, hits = engine.find(root, query, category=args.get("category") or None, limit=args.get("limit") or 8)
-        stats.record_find(root, query, hits, tool="mcp", agent=agent)
-        return engine.format_hits(hits)
+        query, goal = (v if isinstance(v, str) and v.strip() else None for v in (args.get("query"), args.get("goal")))
+        if not (query or goal):
+            raise ValueError("`query` or `goal` (non-empty string) is required")
+        budget = args.get("budget_kb")
+        res = engine.find_context(root, query, goal=goal, budget_kb=budget, session=session,
+                                  category=args.get("category") or None, limit=args.get("limit") or None)
+        stats.record_find(root, query or goal, res["returned"], tool="mcp", agent=agent)
+        return res["text"]
+    if name == "outline":
+        return engine.outline(root, str(args.get("file") or ""))
     if name == "stats":
         return stats.format_report(stats.report(root, since=str(args.get("since") or "all"), by=args.get("by") or None))
     if name == "status":
@@ -99,7 +116,7 @@ def handle(root: Path, msg: Any, client: dict[str, str] | None = None) -> dict[s
             return err(-32602, f"unknown tool: {name}")
         args = params.get("arguments") if isinstance(params.get("arguments"), dict) else {}
         try:
-            return ok({"content": [{"type": "text", "text": _call(root, name, args, (client or {}).get("name", ""))}], "isError": False})
+            return ok({"content": [{"type": "text", "text": _call(root, name, args, (client or {}).get("name", ""), (client or {}).get("session", ""))}], "isError": False})
         except Exception as exc:  # noqa: BLE001 - tool errors go to the model, the server keeps running
             text = f"{type(exc).__name__}: {exc}"
             return ok({"content": [{"type": "text", "text": text}], "isError": True})
@@ -109,7 +126,8 @@ def handle(root: Path, msg: Any, client: dict[str, str] | None = None) -> dict[s
 def serve(root: Path, stdin: BinaryIO | None = None, stdout: BinaryIO | None = None) -> int:
     stdin = stdin or sys.stdin.buffer
     stdout = stdout or sys.stdout.buffer
-    client: dict[str, str] = {}  # MCP client name, the agent label in statistics
+    # MCP client name (the agent label in statistics) and the "already sent" session of this connection
+    client: dict[str, str] = {"session": f"mcp-{uuid.uuid4().hex}"}
     for line in iter(stdin.readline, b""):
         if not line.strip():
             continue
