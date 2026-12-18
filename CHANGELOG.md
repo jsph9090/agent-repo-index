@@ -7,6 +7,8 @@
 - `find --goal "..."` (MCP `goal`): boosts the files and identifiers the task names.
 - `find --session ID`, and automatically per MCP connection: blocks already returned become one-line references.
 - `outline <file>` command and MCP tool; the read-guard message suggests it.
+- `outline`, packing and the stale check only read files that resolve inside the repo or their external source;
+  `outline` also honours `exclude` and `exclude_terms` path rules.
 - `eval/budget.py` measures recall within a budget. Against the v0.2 snippet listing at 4 KB: click 0.352 to 0.540,
   httpx 0.346 to 0.561, this repository 0.667 to 0.806.
 

@@ -70,7 +70,7 @@ def _git_files(root: Path) -> list[tuple[str, str, os.stat_result]] | None:
         return None
     files = []
     for rel in dict.fromkeys(out.split("\0")):
-        if not rel or any(part in _PRUNE_DIRS for part in rel.split("/")[:-1]):
+        if not rel or pruned(rel):
             continue
         full = os.path.join(str(root), rel)
         try:
@@ -100,11 +100,28 @@ def _under(rel: str, pattern: str) -> str | None:
     return None
 
 
+def pruned(rel: str) -> bool:
+    """True when a directory of `rel` is one that discovery never enters."""
+    return any(part in _PRUNE_DIRS for part in rel.split("/")[:-1])
+
+
+def path_excluded(cfg: dict[str, Any], rel: str, *, sub: str | None = None) -> bool:
+    """True when the index path `rel` may not be read: `exclude` globs, secret names, `exclude_terms`.
+
+    `sub` is the path below an external source (None for repo files); it gets the stricter secret filter.
+    """
+    low = rel.lower()
+    excludes = [str(p).lower() for p in cfg.get("exclude") or []]
+    if _matches(low, excludes) or _matches("/" + low, excludes):
+        return True
+    if is_secret_path(rel) or (sub is not None and is_secret_path(sub, external=True)):
+        return True
+    return any(str(t).lower() in low for t in (cfg.get("exclude_terms") or {}).get("terms") or [])
+
+
 def scan(root: Path, cfg: dict[str, Any]) -> tuple[list[Entry], list[str]]:
     """(entries, warnings). Stat-only; unknown keys and missing paths warn, they never raise."""
     defaults = cfg.get("defaults") or {}
-    excludes = [str(p).lower() for p in cfg.get("exclude") or []]
-    terms = [str(t).lower() for t in (cfg.get("exclude_terms") or {}).get("terms") or []]
     warnings: list[str] = []
     out: dict[str, Entry] = {}
     claimed: set[str] = set()
@@ -159,11 +176,9 @@ def scan(root: Path, cfg: dict[str, Any]) -> tuple[list[Entry], list[str]]:
             low = rel.lower()
             if rel in claimed or (exts and os.path.splitext(low)[1] not in exts):
                 continue
-            if _matches(low, excludes) or _matches("/" + low, excludes):
+            if path_excluded(cfg, rel, sub=sub if external else None):
                 continue
-            if is_secret_path(rel) or (external and is_secret_path(sub, external=True)):
-                continue
-            if any(t in low for t in terms) or (include and not _matches(sub, include)):
+            if include and not _matches(sub, include):
                 continue
             if st.st_size > max_bytes or (cutoff is not None and st.st_mtime < cutoff):
                 continue

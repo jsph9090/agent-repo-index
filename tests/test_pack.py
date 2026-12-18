@@ -1,5 +1,6 @@
 """Goal personalization, packing under a byte budget, outline and session dedup."""
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -8,6 +9,7 @@ from pathlib import Path
 
 import _path
 from repo_index import engine, fts_index, mcp_server, pack, rank
+from repo_index.config import load_config
 
 PY = '''"""Ledger module."""
 import os
@@ -124,6 +126,70 @@ class PackTests(unittest.TestCase):
         write(self.root, ".env", "A=1\n")
         for bad in ("../x.py", ".env", "src/missing.py", "external/none/a.py"):
             self.assertRaises(ValueError, engine.outline, self.root, bad)
+
+    def external(self):
+        tmp = tempfile.TemporaryDirectory(ignore_cleanup_errors=True)
+        self.addCleanup(tmp.cleanup)
+        top = Path(tmp.name).resolve()
+        write(top, "docs/ok.py", "def shared():\n    pass\n")
+        write(top, "docs/private/hidden.py", "def hidden():\n    pass\n")
+        write(top, "docs/api_token_helper.py", "def helper():\n    pass\n")
+        write(top, "outside/data.py", "def outside_fn():\n    pass\n")
+        write(self.root, ".repo-index.yaml", json.dumps({
+            "external_sources": [{"path": (top / "docs").as_posix(), "name": "ext", "category": "external"}],
+            "exclude": ["src/private/**", "external/ext/private/*"],
+            "exclude_terms": {"terms": ["zebra"]},
+        }))
+        return top
+
+    def test_external_paths_stay_inside_the_source(self):
+        top = self.external()
+        cfg = load_config(self.root)
+        self.assertIn("def shared", engine.outline(self.root, "external/ext/ok.py"))
+        target = (top / "outside" / "data.py").as_posix()
+        link = top / "docs" / "link"
+        if os.name == "nt":
+            import _winapi
+
+            _winapi.CreateJunction(str(top / "outside"), str(link))
+        else:
+            link.symlink_to(top / "outside", target_is_directory=True)
+        self.addCleanup(lambda: os.rmdir(link) if os.name == "nt" else link.unlink())
+        for bad in (f"external/ext/{target}", "external/ext//etc/passwd", "external/ext/../outside/data.py",
+                    "external/ext/link/data.py", f"external/nope/{target}"):
+            self.assertRaises(ValueError, engine.outline, self.root, bad)
+        for bad in (f"external/ext/{target}", "external/ext/link/data.py", target, "../x.py"):
+            self.assertRaises(OSError, engine.hit_path, self.root, cfg, bad)
+        hits = [{"path": "external/ext/link/data.py"}, {"path": f"external/ext/{target}"}]
+        self.assertEqual(pack.pack(self.root, cfg, hits, budget=4096, tokens=["outside"]), ("no matches", []))
+        self.assertTrue(all(h["stale"] for h in engine._flag_stale(self.root, cfg, hits)))
+
+    def test_outline_honours_exclude_rules(self):
+        self.external()
+        write(self.root, "src/private/internal.py", "def private_fn():\n    pass\n")
+        write(self.root, "src/zebra_plan.py", "def plan():\n    pass\n")
+        for bad in ("src/private/internal.py", "src/zebra_plan.py", "external/ext/private/hidden.py",
+                    "external/ext/./private/hidden.py", "external/ext/api_token_helper.py"):
+            self.assertRaises(ValueError, engine.outline, self.root, bad)
+
+    def test_file_without_body_match_is_packed_from_the_top(self):
+        cfg = load_config(self.root)
+        write(self.root, "src/tiny.txt", "one line\n")
+        write(self.root, "src/tiny.py", "def a():\n    pass\n")
+        write(self.root, "src/two.py", "def first():\n    pass\n\n\n" + BIG.replace("reconcile", "other"))
+        hits = [{"path": p} for p in ("src/tiny.txt", "src/tiny.py", "src/two.py")]
+        text = pack.pack(self.root, cfg, hits, budget=4096, tokens=["absent"])[0]
+        self.assertIn("one line", text)
+        self.assertIn("def a():\n    pass", text)
+        self.assertIn("def first():\n    pass", text)
+        self.assertNotIn("step_200", text)
+        self.assertNotIn("outline (block", text)
+
+    def test_outline_fallback_lists_a_commented_match_first(self):
+        lines = ["def filler():", "    pass", "", "# about it", "def wanted():", "    pass"]
+        f = pack._File({"path": "a.py"}, lines, ["wanted"], [], pack.Session(self.root, None))
+        room = len(f.title(" outline (block does not fit; read the ranges)")) + 2 + len("  5-6  def wanted()") + 1
+        self.assertEqual(f.signature_lines(room), ["  5-6  def wanted()"])
 
     def test_cli_and_mcp(self):
         def cli(*args):

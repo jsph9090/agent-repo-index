@@ -227,9 +227,9 @@ def dedup_snippets(hits: list[dict[str, Any]], session: Session) -> None:
 # ---------------------------------------------------------------------------
 # Reading (through the index's secret filter)
 # ---------------------------------------------------------------------------
-def read_clean(renderer: sources.Renderer, rel: str, path: Path) -> list[str] | None:
-    """Redacted lines of a file, or None when the index would refuse it."""
-    if is_secret_path(rel):
+def read_clean(renderer: sources.Renderer, rel: str, path: Path, sub: str | None = None) -> list[str] | None:
+    """Redacted lines of a file, or None when the index would refuse it. `sub`: path below an external source."""
+    if is_secret_path(rel) or (sub is not None and is_secret_path(sub, external=True)):
         return None
     doc = renderer(sources.Entry(rel, path, "", 1.0, "text", 0, 0))
     return None if doc is None else doc["text"].splitlines()
@@ -297,7 +297,8 @@ class _File:
         """As many outline lines as fit in `room` bytes, matching symbols first, listed in file order."""
         def weight(n: int) -> float:
             start, end = self.entries[n][:2]
-            return max((self.scores[i] for i, u in enumerate(self.units) if start <= u[0] <= end), default=0.0)
+            # overlap, not containment: a unit starts at the leading comment, above its symbol
+            return max((self.scores[i] for i, u in enumerate(self.units) if u[0] <= end and start <= u[1]), default=0.0)
 
         used = _blen(self.title(" outline (block does not fit; read the ranges)")) + 2
         picked: list[int] = []
@@ -343,7 +344,11 @@ def pack(
     idents = [fold(i) for i in idents or []]
     files: list[_File] = []
     for hit in hits:
-        lines = read_clean(renderer, hit["path"], engine.hit_path(root, cfg, hit["path"]))
+        try:
+            path, _, below = engine.locate(root, cfg, hit["path"])
+        except OSError:
+            continue
+        lines = read_clean(renderer, hit["path"], path, below)
         if lines:
             files.append(_File(hit, lines, tokens, idents, session))
     if not files:
@@ -368,7 +373,8 @@ def pack(
     share = max(700, room // min(len(files), 8))
     for n, f in enumerate(files):  # pass 1, breadth: one block per file in rank order
         cap = max(share, room // 2) if n == 0 else share
-        ranked = f.ranked
+        # surfaced by goal or priors only (no body match): the file from its top
+        ranked = f.ranked or ([0] if f.units else [])
         if ranked and try_add(n, set(range(len(f.units))), cap):
             continue  # the whole file is small
         for i in ranked:  # cheap references first
@@ -385,9 +391,10 @@ def pack(
                     break
 
     for n, f in enumerate(files):  # leftover room: turn an outline into its best block
-        if f.signatures and not f.chosen:
+        if f.units and not f.chosen and (f.signatures or not f.ranked):
             old = sizes.pop(n, 0)
-            if not any(try_add(n, {i}) for i in f.ranked[:3]) and old:
+            fits = not f.ranked and try_add(n, set(range(len(f.units))))
+            if not (fits or any(try_add(n, {i}) for i in f.ranked[:3] or [0])) and old:
                 sizes[n] = old
 
     queues = {n: [i for i in f.ranked if i not in f.chosen] for n, f in enumerate(files) if f.chosen}
@@ -456,10 +463,14 @@ def outline(root: Path, cfg: dict[str, Any], file: str) -> str:
     base = root.resolve()
     if raw.replace("\\", "/").startswith(sources.EXTERNAL_PREFIX + "/") and not (base / raw).is_file():
         rel = raw.replace("\\", "/")
-        path = engine.hit_path(base, cfg, rel)
-        if ".." in rel.split("/") or path == base / rel or is_secret_path(rel.split("/", 2)[-1], external=True):
+        try:
+            path, rel, below = engine.locate(base, cfg, rel)
+        except OSError:
+            raise ValueError(f"not in a configured source: {raw}") from None
+        if below is None or sources.pruned(below):
             raise ValueError(f"not in a configured source: {raw}")
     else:
+        below = None
         path = (base / raw).resolve()
         try:
             rel = path.relative_to(base).as_posix()
@@ -469,7 +480,9 @@ def outline(root: Path, cfg: dict[str, Any], file: str) -> str:
         raise ValueError(f"no such file: {raw}")
     if rel.split("/")[0] in (DATA_DIR, ".git"):
         raise ValueError(f"not readable through outline: {raw}")
-    lines = read_clean(sources.Renderer(cfg), rel, path)
+    if sources.path_excluded(cfg, rel, sub=below):
+        raise ValueError(f"not readable through outline (excluded or filtered as sensitive): {raw}")
+    lines = read_clean(sources.Renderer(cfg), rel, path, below)
     if lines is None:
         raise ValueError(f"not readable through outline (binary or filtered as sensitive): {raw}")
     entries = outline_entries(lines, path.suffix.lower())

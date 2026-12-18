@@ -15,7 +15,7 @@ import sqlite3
 import threading
 import time
 import uuid
-from pathlib import Path
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Iterator
 
 from repo_index import __version__, fts_index, history, json_index, pack, rank, secrets, sources
@@ -348,16 +348,37 @@ def _flag_stale(root: Path, cfg: dict[str, Any], hits: list[dict[str, Any]]) -> 
     return hits
 
 
-def hit_path(root: Path, cfg: dict[str, Any], rel: str) -> Path:
-    """File behind a hit path (repo-relative, or inside a named external source)."""
+def locate(root: Path, cfg: dict[str, Any], rel: str) -> tuple[Path, str, str | None]:
+    """(resolved file, canonical index path, path below its external source or None for a repo file).
+
+    Every index path becomes a filesystem path here. Raises OSError when it would leave the repo or the source,
+    through an absolute or drive part, `..`, or a link.
+    """
     parts = rel.split("/", 2)
+    base, below, name = root, rel, None
     if len(parts) == 3 and parts[0] == sources.EXTERNAL_PREFIX:
         for src in cfg.get("external_sources") or []:
             if isinstance(src, dict) and src.get("path"):
-                base = Path(str(src["path"])).expanduser()
-                if str(src.get("name") or base.name) == parts[1]:
-                    return base / parts[2]
-    return root / rel
+                folder = Path(str(src["path"])).expanduser()
+                if str(src.get("name") or folder.name) == parts[1]:
+                    base, below, name = folder, parts[2], parts[1]
+                    break
+    if PureWindowsPath(below).anchor or PurePosixPath(below).is_absolute() or ".." in PureWindowsPath(below).parts:
+        raise PermissionError(f"path leaves its source: {rel}")
+    try:
+        base = base.resolve()
+        path = (base / below).resolve()
+        inside = path.relative_to(base).as_posix()
+    except (ValueError, RuntimeError):
+        raise PermissionError(f"path leaves its source: {rel}") from None
+    if name is None:
+        return path, inside, None
+    return path, f"{sources.EXTERNAL_PREFIX}/{name}/{inside}", inside
+
+
+def hit_path(root: Path, cfg: dict[str, Any], rel: str) -> Path:
+    """File behind a hit path (repo-relative, or inside a named external source). See `locate`."""
+    return locate(root, cfg, rel)[0]
 
 
 def status(root: Path) -> dict[str, Any]:
