@@ -53,12 +53,17 @@ def payload_call(data: dict[str, Any]) -> tuple[str, str, dict[str, Any], str | 
     return agent, str(name or ""), args, str(cwd) if cwd else None, str(sid or "")
 
 
+_FIND_TOOL_RE = re.compile(r"(?:.*[:_./-])?repo[-_]index(?:[:_./-].*)?[:_./-]+find")
+
+
 def is_find_tool(name: str, args: dict[str, Any]) -> bool:
     """A call of this server's `find` MCP tool."""
     low = name.lower()
     if low == "call_mcp_tool":
-        return str(args.get("ToolName")) == "find" and "repo" in str(args.get("ServerName")).lower()
-    return low == "find" or bool(re.fullmatch(r"mcp_.*repo[-_]index.*_find", low))
+        tool = args.get("ToolName") or args.get("tool_name") or args.get("tool")
+        server = args.get("ServerName") or args.get("server_name") or args.get("server")
+        return str(tool) == "find" and "repo" in str(server).lower()
+    return low == "find" or bool(_FIND_TOOL_RE.fullmatch(low))
 
 
 def _failed(data: dict[str, Any]) -> bool:

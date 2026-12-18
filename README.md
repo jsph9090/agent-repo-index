@@ -19,6 +19,16 @@ uv tool install git+https://github.com/jsph9090/agent-repo-index
 pip install git+https://github.com/jsph9090/agent-repo-index
 ```
 
+Then wire MCP server config and fail-open hooks into detected AI coding clients (`claude`, `gemini`, `antigravity`,
+`cursor`, `codex`, `cline`, `opencode`):
+
+```sh
+repo-index install --dry-run            # preview diff without writing files
+repo-index install                      # auto-detect clients (project scope; merges JSON/TOML, writes .bak)
+repo-index install --client cursor --scope user --no-hooks
+repo-index uninstall                    # remove only repo-index entries
+```
+
 ## Quickstart
 
 ```sh
@@ -155,6 +165,20 @@ rotated backup). It holds repository-relative paths, byte sizes, counts, timesta
 hash of the session id. It never holds file content or query text (only the query's length and word count), and
 nothing is sent over the network. `stats.enabled: false` in `.repo-index.yaml` or `REPO_INDEX_STATS=0` turns recording
 off; delete the file to erase the history.
+
+## Benchmark
+
+The Level-3 A/B benchmark kit in [`bench/`](bench/README.md) compares task success, wall time, reported tokens and
+files read with `repo-index` OFF vs ON for any headless agent CLI (`claude -p`, `gemini -p`, or a custom template).
+
+> **Cost warning:** each task runs a real agent twice and spends API quota/tokens. Preview with `--dry-run` first.
+
+```sh
+python bench/run.py bench/tasks.example.yaml --dry-run
+python bench/run.py tasks.yaml --client claude --agent-cmd 'claude -p "{goal}" --output-format json'
+```
+
+See [`bench/README.md`](bench/README.md) for the task file format, `gemini -p` examples and isolation caveats.
 
 ## Agent setup
 

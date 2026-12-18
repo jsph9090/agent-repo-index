@@ -67,6 +67,20 @@ def _parser() -> argparse.ArgumentParser:
     find_parser.add_argument("--session", help="do not repeat what this session id already received")
     add("outline", "symbols / headings of a file with line ranges").add_argument("file")
     # --- end context budget ---
+    # --- install / uninstall ---
+    p = add("install", "configure MCP server and fail-open hooks for AI coding clients")
+    p.add_argument("--client", choices=("auto", "claude", "gemini", "antigravity", "cursor", "codex", "cline", "opencode"),
+                   default="auto")
+    p.add_argument("--scope", choices=("project", "user"), default="project")
+    p.add_argument("--no-hooks", action="store_true")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--json", action="store_true")
+    p = add("uninstall", "remove repo-index MCP server and hooks from AI coding clients")
+    p.add_argument("--client", choices=("auto", "claude", "gemini", "antigravity", "cursor", "codex", "cline", "opencode"),
+                   default="auto")
+    p.add_argument("--scope", choices=("project", "user"), default="project")
+    p.add_argument("--dry-run", action="store_true")
+    p.add_argument("--json", action="store_true")
     return ap
 
 
@@ -153,6 +167,19 @@ def _run(args: argparse.Namespace) -> int:
         return 1 if res["skipped"] else 0
     elif args.cmd == "mcp":
         return mcp_server.serve(root)
+    # --- install / uninstall ---
+    elif args.cmd in ("install", "uninstall"):
+        from repo_index import install
+
+        res = (install.install(root, client=args.client, scope=args.scope, no_hooks=args.no_hooks,
+                               dry_run=args.dry_run)
+               if args.cmd == "install"
+               else install.uninstall(root, client=args.client, scope=args.scope, dry_run=args.dry_run))
+        if args.json:
+            _dump(res)
+        else:
+            print(install.format_result(res))
+        return 0
     return 0
 
 

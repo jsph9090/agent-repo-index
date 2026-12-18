@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -71,6 +72,37 @@ class RecordingTests(Base):
         self.assertLessEqual(log.stat().st_size + backup.stat().st_size, 2048)
         self.assertEqual(self.events()[-1]["sid"], "199")
 
+    def test_rotation_concurrency_no_clobber(self):
+        cfg = {**stats.DEFAULTS, "max_kb": 2}
+        errors: list[Exception] = []
+        barrier = threading.Barrier(8)
+
+        def worker(tid: int) -> None:
+            try:
+                barrier.wait(timeout=5)
+                for i in range(40):
+                    stats.record(self.root, {"ev": "claim", "sid": f"{tid}-{i}"}, cfg)
+            except Exception as exc:  # noqa: BLE001
+                errors.append(exc)
+
+        threads = [threading.Thread(target=worker, args=(t,)) for t in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join(timeout=30)
+
+        self.assertEqual(errors, [])
+        log = self.root / stats.STATS_REL
+        backup = log.with_name(log.name + ".1")
+        self.assertTrue(backup.is_file())
+        self.assertLessEqual(log.stat().st_size + backup.stat().st_size, 2048)
+        # No double-rotation race overwriting .1 with a tiny single-line file
+        self.assertGreaterEqual(backup.stat().st_size, 700)
+        for path in (backup, log):
+            for line in path.read_text(encoding="utf-8").splitlines():
+                ev = json.loads(line)
+                self.assertEqual(ev["ev"], "claim")
+
     def test_no_content_query_or_outside_path_is_written(self):
         outside = tempfile.NamedTemporaryFile(delete=False, suffix=".py")
         outside.close()
@@ -127,6 +159,25 @@ class ObserverTests(Base):
                                                 "args": {"ServerName": "repo-index", "ToolName": "find"}},
                                    "workspacePaths": [str(self.root)]}))
         self.assertEqual([e["ev"] for e in self.events()[3:]], ["claim"] * 3)
+
+    def test_observe_find_tool_namespaces(self):
+        for name in (
+            "find",
+            "repo-index__find",
+            "repo_index__find",
+            "repo-index_find",
+            "repo-index:find",
+            "repo-index.find",
+            "repo-index/find",
+            "mcp__repo-index__find",
+            "mcp_repo-index_find",
+            "mcp__plugin_repo-index_repo-index__find",
+            "agent-repo-index__find",
+        ):
+            self.assertTrue(observe.is_find_tool(name, {}), name)
+        self.assertTrue(observe.is_find_tool("call_mcp_tool", {"server_name": "repo-index", "tool_name": "find"}))
+        for bad in ("repo-index__status", "repo-index__find_files", "myrepo-index__find", "other__find"):
+            self.assertFalse(observe.is_find_tool(bad, {}), bad)
 
     def test_fails_open(self):
         for raw in ("", "{bad", "[]", "null", '{"tool_name": 5}', '{"toolCall": {"name": "view_file", "args": 1}}',

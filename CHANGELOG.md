@@ -14,6 +14,13 @@
 - Discovery indexes each real directory once, so link loops inside the root no longer multiply entries.
 - `eval/budget.py` measures recall within a budget. Against the v0.2 snippet listing at 4 KB: click 0.352 to 0.540,
   httpx 0.346 to 0.561, this repository 0.667 to 0.806.
+- `repo-index install` and `repo-index uninstall`: detect AI coding clients (`claude`, `gemini`, `antigravity`,
+  `cursor`, `codex`, `cline`, `opencode`), merge MCP config and fail-open hooks from the repository adapters with
+  `.bak` backups, `--scope project|user`, `--no-hooks`, `--dry-run` diff, idempotent updates and clean uninstall.
+- Level-3 A/B benchmark kit in `bench/` (`run.py`, `tasks.example.yaml`, `README.md` with cost warning and
+  `claude -p` / `gemini -p` examples).
+- `observe`: match `repo-index__find` and other common MCP tool namespaces.
+- `stats`: serialize log rotation at the size boundary across threads and processes.
 
 ## v0.2.1 - 2026-12-18
 

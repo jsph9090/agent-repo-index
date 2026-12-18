@@ -9,14 +9,16 @@ seen by `repo-index observe`), `claim` (the observer saw a session make a search
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
 import json
 import os
 import re
+import threading
 import time
 import zlib
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 from repo_index.util import DATA_DIR
 
@@ -92,6 +94,78 @@ def env_agent() -> str:
     return "gemini" if os.environ.get("GEMINI_CLI") else "unknown"
 
 
+_THREAD_LOCKS: dict[Path, threading.Lock] = {}
+_THREAD_LOCKS_GUARD = threading.Lock()
+
+
+def _thread_lock(path: Path) -> threading.Lock:
+    with _THREAD_LOCKS_GUARD:
+        lock = _THREAD_LOCKS.get(path)
+        if lock is None:
+            lock = threading.Lock()
+            _THREAD_LOCKS[path] = lock
+        return lock
+
+
+@contextlib.contextmanager
+def _stats_lock(path: Path, wait: float = 5.0) -> Iterator[bool]:
+    """Serialize size check, rotation and append across threads and processes."""
+    lock_path = path.with_name(path.name + ".lock")
+    tlock = _thread_lock(lock_path)
+    deadline = time.monotonic() + wait
+    if not tlock.acquire(timeout=wait):
+        yield False
+        return
+    fd: int | None = None
+    held = False
+    try:
+        fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o600)
+        while True:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                held = True
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.005)
+        yield held
+    finally:
+        if held and fd is not None and os.name == "nt":
+            import msvcrt
+
+            with contextlib.suppress(OSError):
+                msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+        if fd is not None:
+            with contextlib.suppress(OSError):
+                os.close(fd)
+        tlock.release()
+
+
+def _rotate_if_needed(path: Path, extra_bytes: int, half: int) -> None:
+    try:
+        if path.stat().st_size + extra_bytes <= half:
+            return
+    except OSError:
+        return
+    backup = path.with_name(path.name + ".1")
+    for attempt in range(20):
+        try:
+            os.replace(path, backup)
+            return
+        except OSError:
+            if attempt == 19:
+                return
+            time.sleep(0.02)
+
+
 def record(root: Path, event: dict[str, Any], cfg: dict[str, Any] | None = None) -> None:
     """Append one event; rotates so that the log and its one backup stay within `max_kb`."""
     try:
@@ -105,16 +179,15 @@ def record(root: Path, event: dict[str, Any], cfg: dict[str, Any] | None = None)
         event = {"t": round(time.time(), 3), **event}
         line = (json.dumps(event, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8", "replace")
         half = max(1, int(float(cfg.get("max_kb", DEFAULTS["max_kb"])) * 512))
-        try:
-            if path.stat().st_size + len(line) > half:
-                os.replace(path, path.with_name(path.name + ".1"))
-        except OSError:
-            pass  # no log yet, or held by a reader: rotate next time
-        fd = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
-        try:
-            os.write(fd, line)
-        finally:
-            os.close(fd)
+        with _stats_lock(path) as held:
+            if not held:
+                return
+            _rotate_if_needed(path, len(line), half)
+            fd = os.open(str(path), os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+            try:
+                os.write(fd, line)
+            finally:
+                os.close(fd)
     except Exception:  # noqa: BLE001 - statistics never break the tool
         pass
 

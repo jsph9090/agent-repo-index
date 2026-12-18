@@ -1,0 +1,9 @@
+# Example Level-3 A/B benchmark tasks.
+# Each task runs twice in isolated throwaway copies: once with repo-index OFF, once with repo-index ON.
+tasks:
+  - id: fix-guard-note
+    goal: "Explain where read-guard formats denial output and confirm all guard tests pass."
+    repo: ".."
+    commit: "HEAD"
+    success_cmd: "python -m unittest tests.test_guard"
+    timeout: 300
